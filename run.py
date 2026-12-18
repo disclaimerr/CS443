@@ -8,6 +8,7 @@ from src.ppo_agent import PPOAgent
 from src.features import readinfo, PieceBag
 from tetris_gymnasium.course import make_env
 from tetris_gymnasium.desktop.app import App
+from src.search import search
 
 if __name__ == "__main__":
     render = False   #默认值，这一部分是来读取终端的信息的，例如   run.py --task A --seed 132 --render或者run.py --task A --seed 132，不显示图片就不加render
@@ -26,6 +27,7 @@ if __name__ == "__main__":
     if task=="A":
         a="checkpoints/task_a.pt"
         robot=Agent.load(a)
+        seen_a=[]
 
     if task=="B":
         a="checkpoints/task_b.pt"
@@ -50,7 +52,7 @@ if __name__ == "__main__":
 
         a, b, c, d=readinfo(gamedata, info, task)
         if task=="A":
-            do=robot.select_action(a, b, c, d, explore=False)
+            do=search(robot, gamedata, info, seen_a)
 
         if task=="B":
             seen=bag.observe(gamedata, info)
