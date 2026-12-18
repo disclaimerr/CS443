@@ -2,7 +2,7 @@
 import numpy as np
 import torch
 
-from features import readinfo
+from src.features import readinfo
 from tetris_gymnasium.desktop.core import GameSession, enumerate_placements
 
 
