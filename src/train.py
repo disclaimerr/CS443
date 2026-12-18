@@ -20,8 +20,32 @@ def train_A(seed=1145):
 
     env =make_env("A", action_mode="placements")
 
-    lunhui=1000   #这个是训练次数，反正我这里写了1000次，你随意
+    lunhui=15000    #这个是训练次数，反正我这里写了1000次，你随意
     for i in range(lunhui):
+                # 根据训练局数调整探索率
+        if i<2000:
+            robot.epsilon=0.10
+        elif i<4000:
+            robot.epsilon=0.05
+        elif i<7000:
+            robot.epsilon=0.03
+        elif i<10000:
+            robot.epsilon=0.02
+        else:
+            robot.epsilon=0.01
+
+
+        # 根据训练局数调整学习率
+        if i<2000:
+            lr=0.001
+        elif i<4000:
+            lr=0.0005
+        elif i<8000:
+            lr=0.0003
+        else:
+            lr=0.0001
+        for group in robot.optimizer.param_groups:
+            group["lr"] = lr
         gamedata, info =env.reset(seed=seed+91*i)    #每一把seed随机，这个也是你随意写的
 
         a, b, c, d =readinfo(gamedata, info)
