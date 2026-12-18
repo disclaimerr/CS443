@@ -6,6 +6,7 @@ from tetris_gymnasium.course import make_env
 from src.features import readinfo, PieceBag
 from src.agent import Agent
 from src.ppo_agent import PPOAgent
+from src.search import search
 
 
 def playgame(seed, player, task="A"):
