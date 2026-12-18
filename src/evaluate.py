@@ -14,6 +14,9 @@ def playgame(seed, player, task="A"):
 
     gamedata, info=env.reset(seed=seed)
 
+    if task=="A":
+        seen_a=[]
+
     if task=="B":
         bag=PieceBag()
 
@@ -22,7 +25,7 @@ def playgame(seed, player, task="A"):
         a,b,c,d=readinfo(gamedata, info, task)
 
         if task=="A":
-            do=player.select_action(a,b,c,d,explore=False)
+            do=search(player, gamedata, info, seen_a)
 
         if task=="B":
             seen=bag.observe(gamedata, info)
