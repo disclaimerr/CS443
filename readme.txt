@@ -37,4 +37,4 @@ python -m venv .venv
 当前固定使用 `[1, 2, 3, 4, 5]` 这五个 seed，输出每局得分、消行数、放置块数、结束原因，以及平均分、标准差和爆顶率。
 
 
-In TaskA, Wang Changjin used AI to help him read the files and revise some codes in the src/search.py
+For Task A, Wang Changjin used AI to help understand the project documentation, obtain suggestions for improving the search algorithm, and revise parts of the code.
