@@ -3,6 +3,7 @@ import numpy as np
 import torch
 
 from src.features import readinfo, placement_features
+from src.lookahead import next_boards, spawn_blocked
 from tetris_gymnasium.desktop.core import GameSession, enumerate_placements
 
 
@@ -262,11 +263,7 @@ def search(player, gamedata, info, seen):
             best_action=i
 
     return best_action
-# 放在 src/search.py 的最下面，保留原来的 A 搜索。
-# 文件顶部的 from src.features import readinfo 改成
-# from src.features import readinfo, placement_features
 
-game_b = GameSession(0, width=12, piece_set="extended")
 
 def possible_b(seen):
     # 一袋用完，下一块就可以是任意一种
@@ -286,6 +283,8 @@ def reward_b(row, old_depth):
     cost = min(0.1, 0.01 * max(0, depth - old_depth))
     reward = (12 * row[1] + 1) / 100 - cost
     return reward, depth
+
+
 def tree_log_prob(logits, draws):
 
     scores = logits
@@ -311,8 +310,9 @@ def tree_log_prob(logits, draws):
         scores = scores.scatter(-1, index, -torch.inf)
 
     return total.sum(dim=-1)
-@torch.no_grad()
 
+
+@torch.no_grad()
 def search_b(player, gamedata, info, seen, rng, training=False):
 
     gamma = 0.995
@@ -353,34 +353,56 @@ def search_b(player, gamedata, info, seen, rng, training=False):
 
         return chosen
 
-    def future(board, piece, bag, remaining, old_depth, third=None):
-        sim = game_b.env
-        sim.board = np.pad(board * 2, ((0, 4), (4, 4)), constant_values=1)
-        piece_id = [0, 5, 6, 1, 3, 2, 4, 7, 8, 9]  # PieceBag 编号对应的环境编号
-        sim.active_tetromino = sim.tetrominoes[piece_id[piece]]
-        sim.reset_tetromino_position()
+    def simulate(boards, piece, bag, remaining):
+        # 同一种假想方块一次试完所有棋盘。每个棋盘仍有 48 个动作位置。
+        a, mask, after = next_boards(boards, piece)
+        x, _ = placement_features(
+            a.reshape(-1, 4), mask.ravel(), after.reshape(-1, 20, 12),
+            remaining / 300, bag
+        )
+        x = x.reshape(*mask.shape, 38)
+        return x, mask, after
 
-        # 最后一块也可能爆顶，所以先判断碰撞
-        if sim.collision(sim.active_tetromino, sim.x, sim.y):
-            return -1 - 0.07 * remaining
-        if remaining == 0:
-            return 0
+    def future(boards, piece, bag, remaining, depths, third):
+        # 第二块出生时就可能爆顶。放满 300 块时也先判断爆顶。
+        blocked = spawn_blocked(boards, piece)
+        scores = np.where(blocked, -1 - 0.07 * remaining, 0.0)
+        if remaining == 0 or blocked.all():
+            return scores
 
-        moves = enumerate_placements(game_b.snapshot())
-        a = np.array([m.features for m in moves])
-        b = np.ones(len(moves), dtype=bool)
-        c = np.array([m.board != 0 for m in moves], dtype=np.uint8)
-        x, logits, value = predict(a, b, c, remaining / 300, bag)
+        x2, mask2, after = simulate(boards, piece, bag, remaining)
 
-        # 已经放完两块，第三块只用来构造 Critic 的输入
-        if third is None:
-            return gamma * value
-        best = -np.inf
-        for j in sample(x, logits, 2):
-            r2, depth = reward_b(x[j], old_depth)
-            tail = future(c[j], third, mark_b(bag, third), remaining - 1, depth)
-            best = max(best, r2 + tail)
-        return gamma * best
+        # 只给有效落点算 Actor，保留原来逐个棋盘的采样顺序。
+        parents = []
+        rewards = []
+        leaves = []
+        for k in np.flatnonzero(~blocked):
+            scores[k] = -np.inf
+            n = int(mask2[k].sum())
+            inputs = torch.from_numpy(x2[k, :n]) / player.scale
+            logits = player.actor(inputs).squeeze(-1)
+            for j in sample(x2[k], logits, 2):
+                r2, _ = reward_b(x2[k, j], depths[k])
+                parents.append(k)
+                rewards.append(r2)
+                leaves.append(after[k, j])
+
+        # 第三块只用来计算第二步之后的 Critic 估值。
+        left_after = remaining - 1
+        blocked = spawn_blocked(leaves, third)
+        tail = np.where(blocked, -1 - 0.07 * left_after, 0.0)
+        if left_after > 0 and not blocked.all():
+            next_bag = mark_b(bag, third)
+            x3, mask3, _ = simulate(leaves, third, next_bag, left_after)
+            # 和 PPOAgent.forward 一样，用有效动作的平均特征估值。
+            for i in np.flatnonzero(~blocked):
+                n = int(mask3[i].sum())
+                inputs = torch.from_numpy(x3[i, :n]) / player.scale
+                tail[i] = gamma * player.critic(inputs.mean(dim=0)).item()
+
+        for k, r2, value in zip(parents, rewards, tail):
+            scores[k] = max(scores[k], gamma * (r2 + value))
+        return scores
 
     # 当前真实棋盘的洞深，用于算第一步增加了多少
     board = gamedata["board"]
@@ -391,15 +413,17 @@ def search_b(player, gamedata, info, seen, rng, training=False):
     a, b, c, d = readinfo(gamedata, info, "B")
     x, logits, value = predict(a, b, c, d, seen)
     roots = sample(x, logits, 4)
+    # 第一步的奖励和下一块的形状无关，只算一次。
+    first = [reward_b(x[i], old_depth) for i in roots]
+    rewards, depths = zip(*first)
+    boards = c[roots]
     pieces = possible_b(seen)
     scores = np.zeros(len(roots))
     for piece in pieces:
         bag = mark_b(seen, piece)
         # 同一种第二块下，四个候选共用一个假想第三块
         third = rng.choice(possible_b(bag))
-        for k, i in enumerate(roots):
-            r1, depth = reward_b(x[i], old_depth)
-            scores[k] += r1 + future(c[i], piece, bag, left - 1, depth, third)
+        scores += rewards + future(boards, piece, bag, left - 1, depths, third)
     # 每种第二块先选更好的放法，再在所有可能的第二块之间求平均
     scores /= len(pieces)
     action = int(roots[scores.argmax()])

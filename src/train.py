@@ -159,7 +159,11 @@ def play_B(i, robot, seed, use_search=True):
 
             do, logp, value=robot.act(x, mask, explore=True)
 
-            depth=buried_depth(x[do])+2*x[do,2]
+            # 前3040局只惩罚埋深，之后加入洞数惩罚
+            depth=buried_depth(x[do])
+
+            if i>=3040:
+                depth+=2*x[do,2]
 
             record=(x, mask, do, logp, value)
 

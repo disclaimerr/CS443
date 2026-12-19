@@ -1,14 +1,18 @@
 #这个是用来评估模型到底怎么样的，后面那个main函数会运行固定的种子来看这个模型到底怎么样，你可以改变种子看不同的怎么样子
 
 import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
 import numpy as np
+import torch
 from tetris_gymnasium.course import make_env
 from src.features import readinfo, PieceBag
 from src.agent import Agent
 from src.ppo_agent import PPOAgent
-from src.search import search
-from pathlib import Path
 from src.search import search, search_b
+
+
 def b_model_path(use_search):
 
     path="checkpoints/task_b_expected.pt"
@@ -21,6 +25,9 @@ def b_model_path(use_search):
         print("还没有搜索版模型，使用原版模型进行搜索")
 
     return "checkpoints/task_b.pt"
+
+
+@torch.inference_mode()
 def playgame(seed, player, task="A", use_search=True):
 
     env=make_env(task, action_mode="placements")
@@ -63,6 +70,34 @@ def playgame(seed, player, task="A", use_search=True):
 
     return info
 
+
+# Windows 下每个子进程启动时接收一次模型，之后只需分配种子。
+def init_worker(player, task, use_search):
+    global worker_player, worker_task, worker_search
+    torch.set_num_threads(1)
+    worker_player = player
+    worker_task = task
+    worker_search = use_search
+
+
+def play_seed(seed):
+    return playgame(seed, worker_player, worker_task, worker_search)
+
+
+def evaluate_games(seeds, player, task, use_search):
+    # 只测一局时直接运行，省去启动子进程的时间。
+    if len(seeds) == 1:
+        yield playgame(seeds[0], player, task, use_search)
+        return
+
+    workers = min(16, len(seeds))
+    print(f"Evaluating {len(seeds)} games with {workers} workers...", flush=True)
+    with ProcessPoolExecutor(max_workers=workers, initializer=init_worker,
+                             initargs=(player, task, use_search)) as pool:
+        # map 按种子顺序返回结果，统计和输出都留给主进程。
+        yield from pool.map(play_seed, seeds)
+
+
 if __name__ == "__main__":
 
     task="A"
@@ -103,19 +138,19 @@ if __name__ == "__main__":
 
     print("测试模型：", model)
 
-    for seed in seeds:
+    games=evaluate_games(seeds, player, task, use_search)
+    for i, result in enumerate(games):
 
-        result=playgame(seed, player, task, use_search)
-
+        seed=seeds[i]
         result["seed"]=seed
 
         results.append(result)
 
-        print("这局的seed：", seed)
+        print(f"[{i+1}/{len(seeds)}] Seed: {seed}")
         print("官方最终得分：", result["score"])
         print("总消行数：", result["lines"])
         print("总放置块数：", result["pieces"])
-        print("结束原因：", result["end_reason"])
+        print("结束原因：", result["end_reason"], flush=True)
 
     print("测试局数：", len(results))
 
