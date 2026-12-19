@@ -126,7 +126,7 @@ PPO 开启搜索时优先使用 checkpoints/task_b_expected.pt。若该文件不
 6. AI 使用说明
 --------------
 
-For Task A, Wang Changjin used AI to help understand the project documentation, obtain suggestions for improving the search algorithm, and revise parts of the code.
+In TaskA, Wang Changjin used AI to help him read the files and revise some codes in the src/search.py
 
 For Task B, Li Binghe used AI to help accomplish searching.
 
