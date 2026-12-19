@@ -67,7 +67,7 @@ class PPOAgent(nn.Module):
 
         total = features.sum(dim=-2)
         count = valid.sum(dim=-2)
-        average = total / count
+        average = total / count.clamp_min(1)
 
         value = self.critic(average)
         value = value.squeeze(-1)
@@ -127,7 +127,16 @@ class PPOAgent(nn.Module):
         old_logp = torch.as_tensor(old_logp, dtype=torch.float32, device=device)
         advantages = torch.as_tensor(advantages, dtype=torch.float32, device=device)
         returns = torch.as_tensor(returns, dtype=torch.float32, device=device)
+        use_search = mask.ndim == 3
 
+        if use_search:
+
+            from src.search import tree_log_prob
+
+            rows = torch.zeros(mask.shape, dtype=torch.long,
+                               device=device)
+
+            rows[mask] = torch.arange(len(x), device=device)
         mean = advantages.mean()
         std = advantages.std(unbiased=False)
 
@@ -144,14 +153,31 @@ class PPOAgent(nn.Module):
             for i in range(0, n, batch_size):
                 index = indices[i:i + batch_size]
                                
-                logits, value = self.forward(x[index], mask[index])
+                if use_search:
 
-                policy = Categorical(logits=logits)
+                    batch_x = x[rows[index]]
 
+                    logits, values = self.forward(batch_x, mask[index])
 
-                new_logp = policy.log_prob(actions[index])
+                    draws = actions[index]
 
-                ratio = torch.exp(new_logp - old_logp[index])
+                    new_logp = tree_log_prob(logits, draws)
+
+                    value = values[:, 0]
+
+                    policy = Categorical(logits=logits[:, 0])
+
+                else:
+
+                    logits, value = self.forward(x[index], mask[index])
+
+                    policy = Categorical(logits=logits)
+
+                    new_logp = policy.log_prob(actions[index])
+
+                diff = new_logp - old_logp[index]
+
+                ratio = torch.exp(diff.clamp(-60, 60))
 
                 clipped_ratio = torch.clamp(ratio, 0.8, 1.2)
 

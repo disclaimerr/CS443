@@ -2,7 +2,7 @@
 import numpy as np
 import torch
 
-from src.features import readinfo
+from src.features import readinfo, placement_features
 from tetris_gymnasium.desktop.core import GameSession, enumerate_placements
 
 
@@ -262,3 +262,160 @@ def search(player, gamedata, info, seen):
             best_action=i
 
     return best_action
+# 放在 src/search.py 的最下面，保留原来的 A 搜索。
+# 文件顶部的 from src.features import readinfo 改成
+# from src.features import readinfo, placement_features
+
+game_b = GameSession(0, width=12, piece_set="extended")
+
+def possible_b(seen):
+    # 一袋用完，下一块就可以是任意一种
+    if seen.all():
+        return np.arange(10)
+    return np.flatnonzero(seen == 0)
+
+def mark_b(seen, piece):
+    # 只修改模拟用的记录，不能影响真实的 PieceBag
+    bag = np.zeros_like(seen) if seen.all() else seen.copy()
+    bag[piece] = 1
+    return bag
+
+def reward_b(row, old_depth):
+    # 和 train.py 里一样，埋深加两倍洞数等于 covers + holes
+    depth = row[5] + row[2]
+    cost = min(0.1, 0.01 * max(0, depth - old_depth))
+    reward = (12 * row[1] + 1) / 100 - cost
+    return reward, depth
+def tree_log_prob(logits, draws):
+
+    scores = logits
+    total = 0
+
+    for i in range(draws.size(-1)):
+
+        action = draws[..., i]
+
+        valid = action >= 0
+
+        index = action.clamp_min(0).unsqueeze(-1)
+
+        scores = scores.masked_fill(~valid.unsqueeze(-1), 0)
+
+        logp = torch.log_softmax(scores, dim=-1)
+
+        chosen = logp.gather(-1, index).squeeze(-1)
+
+        total = total + chosen.masked_fill(~valid, 0)
+
+        # 已经抽过的动作不能再抽
+        scores = scores.scatter(-1, index, -torch.inf)
+
+    return total.sum(dim=-1)
+@torch.no_grad()
+
+def search_b(player, gamedata, info, seen, rng, training=False):
+
+    gamma = 0.995
+    left = 300 - info["pieces"]
+
+    if training:
+        inputs = []
+        masks = np.zeros((41, 48), dtype=bool)
+        draws = np.full((41, 4), -1, dtype=np.int64)
+        all_logits = torch.full((41, 48), -torch.inf)
+
+    def predict(a, b, c, d, bag):
+        x, mask = placement_features(a, b, c, d, bag)
+        logits, value = player(torch.from_numpy(x), torch.from_numpy(mask))
+        return x, logits, value.item()
+
+    def sample(x, logits, n):
+
+        valid = torch.isfinite(logits)
+        ids = np.flatnonzero(valid.numpy())
+
+        p = logits[valid].double().softmax(0).numpy()
+
+        chosen = rng.choice(ids, min(n, len(ids)),
+                            replace=False, p=p)
+
+        if training:
+
+            i = len(inputs)
+
+            inputs.append(x[ids])
+
+            masks[i, ids] = True
+
+            draws[i, :len(chosen)] = chosen
+
+            all_logits[i, :len(logits)] = logits
+
+        return chosen
+
+    def future(board, piece, bag, remaining, old_depth, third=None):
+        sim = game_b.env
+        sim.board = np.pad(board * 2, ((0, 4), (4, 4)), constant_values=1)
+        sim.active_tetromino = sim.tetrominoes[piece]
+        sim.reset_tetromino_position()
+
+        # 最后一块也可能爆顶，所以先判断碰撞
+        if sim.collision(sim.active_tetromino, sim.x, sim.y):
+            return -1 - 0.07 * remaining
+        if remaining == 0:
+            return 0
+
+        moves = enumerate_placements(game_b.snapshot())
+        a = np.array([m.features for m in moves])
+        b = np.ones(len(moves), dtype=bool)
+        c = np.array([m.board != 0 for m in moves], dtype=np.uint8)
+        x, logits, value = predict(a, b, c, remaining / 300, bag)
+
+        # 已经放完两块，第三块只用来构造 Critic 的输入
+        if third is None:
+            return gamma * value
+        best = -np.inf
+        for j in sample(x, logits, 2):
+            r2, depth = reward_b(x[j], old_depth)
+            tail = future(c[j], third, mark_b(bag, third), remaining - 1, depth)
+            best = max(best, r2 + tail)
+        return gamma * best
+
+    # 当前真实棋盘的洞深，用于算第一步增加了多少
+    board = gamedata["board"]
+    above = board.cumsum(axis=0)
+    holes = (above > 0) & (board == 0)
+    old_depth = float((above[holes] + 1).sum())
+
+    a, b, c, d = readinfo(gamedata, info, "B")
+    x, logits, value = predict(a, b, c, d, seen)
+    roots = sample(x, logits, 4)
+    pieces = possible_b(seen)
+    scores = np.zeros(len(roots))
+    for piece in pieces:
+        bag = mark_b(seen, piece)
+        # 同一种第二块下，四个候选共用一个假想第三块
+        third = rng.choice(possible_b(bag))
+        for k, i in enumerate(roots):
+            r1, depth = reward_b(x[i], old_depth)
+            scores[k] += r1 + future(c[i], piece, bag, left - 1, depth, third)
+    # 每种第二块先选更好的放法，再在所有可能的第二块之间求平均
+    scores /= len(pieces)
+    action = int(roots[scores.argmax()])
+
+    if not training:
+        return action
+
+    logp = tree_log_prob(all_logits, torch.from_numpy(draws))
+
+    depth = float(x[action, 5] + x[action, 2])
+
+    record = (
+        np.concatenate(inputs),
+        masks,
+        draws,
+        logp.item(),
+        value
+    )
+
+    return action, depth, record

@@ -14,7 +14,7 @@ from tetris_gymnasium.course import make_env
 from src.features import readinfo, PieceBag, placement_features, buried_depth
 from src.agent import Agent
 from src.ppo_agent import PPOAgent, gae
-
+from src.search import search_b
 def train_A(seed=1145):
     robot = Agent()   #从agent导入模型
 
@@ -80,59 +80,64 @@ def train_A(seed=1145):
 
     robot.save("checkpoints/task_a.pt")  #这个是存放模型的位置
 
-def play_B(i, robot, seed, explore=True):
+def play_B(i, robot, seed, use_search=True):
 
     env=make_env("B", action_mode="placements")
 
-    # 训练时设置策略采样的随机种子
-    if explore:
-        torch.manual_seed(1003000+i)
-
     gamedata, info=env.reset(seed=seed+i)
+
+    torch.manual_seed(1003000+i)
+
+    rng=np.random.default_rng([seed+i, 42021])
 
     bag=PieceBag()
 
-    steps=[]    #记录这一局每一步的数据
+    steps=[]
 
-    previous_depth=0    #上一步的埋深
+    previous_depth=0
 
     while True:
 
-        a,b,c,d=readinfo(gamedata, info, "B")
-
         seen=bag.observe(gamedata, info)
 
-        # 获取38维特征
-        x, mask=placement_features(a,b,c,d,seen)
+        if use_search:
 
-        # 选择动作
-        do, logp, value=robot.act(x, mask, explore)
+            do, depth, record=search_b(
+                robot, gamedata, info, seen, rng, training=True
+            )
+
+        else:
+
+            a,b,c,d=readinfo(gamedata, info, "B")
+
+            x, mask=placement_features(a,b,c,d,seen)
+
+            do, logp, value=robot.act(x, mask, explore=True)
+
+            depth=buried_depth(x[do])+2*x[do,2]
+
+            record=(x, mask, do, logp, value)
 
         # 执行动作
         gamedata, reward, final, uptotop, info=env.step(do)
-        if explore:
 
-            # 将老师给的奖励缩小100倍
-            reward=reward/100
+        reward=reward/100
 
-            # 计算这一步增加了多少埋深
-            depth=buried_depth(x[do])+2*x[do,2]
+        # 深洞惩罚
+        increase=depth-previous_depth
 
-            increase=depth-previous_depth
+        if increase>0:
+            reward=reward-min(0.1, 0.01*increase)
 
-            if increase>0:
-                reward=reward-min(0.1, 0.01*increase)
+        previous_depth=depth
 
-            previous_depth=depth
+        # 爆顶惩罚
+        if final:
+            remaining=300-info["pieces"]
+            reward=reward-1-0.07*remaining
 
-            # 如果爆顶，扣除固定惩罚和剩余方块的机会成本
-            if final:
-                remaining=300-info["pieces"]
-
-                reward=reward-1-0.07*remaining
-
-            # 保存这一步的数据
-            steps.append((x, mask, do, logp, value, reward))
+        # 保存训练数据
+        steps.append((*record, reward))
 
         if final or uptotop:
             break
@@ -150,7 +155,7 @@ def play_B(i, robot, seed, explore=True):
 
     # 整理成learn函数需要的格式
     episode=(
-        np.array(inputs, dtype=np.float32),
+        np.concatenate(inputs) if use_search else np.stack(inputs),
         np.array(masks, dtype=bool),
         np.array(actions, dtype=np.int64),
         np.array(log_probs, dtype=np.float32),
@@ -159,7 +164,7 @@ def play_B(i, robot, seed, explore=True):
     )
 
     return episode, info["score"], info["end_reason"]
-def train_B(seed=62001):
+def train_B(seed=62001, use_search=True):
     lunhui=6080       # 总训练局数
     batch=16           # 每批收集的游戏局数
     epochs=8         # 每批数据重复训练次数
@@ -182,7 +187,17 @@ def train_B(seed=62001):
 
     folder=Path(__file__).resolve().parent.parent / "checkpoints"
 
-    resume=folder / f"resume_b_{seed}.pt"
+    if use_search:
+
+        resume=folder / f"resume_b_expected_{seed}.pt"
+
+        model=folder / "task_b_expected.pt"
+
+    else:
+
+        resume=folder / f"resume_b_{seed}.pt"
+
+        model=folder / "task_b.pt"
 
     start=0
 
@@ -204,6 +219,15 @@ def train_B(seed=62001):
         torch.set_rng_state(info["rng"])
 
         print("已恢复之前的训练进度：", start, "局")
+    elif use_search:
+
+        robot=PPOAgent.load(folder / "task_b.pt")
+
+        learner.load_state_dict(robot.state_dict())
+
+    if start>=lunhui:
+        print("已经达到目标局数", start)
+        return
 
     with ProcessPoolExecutor(workers, initializer=torch.set_num_threads,
                              initargs=(1,)) as pool:
@@ -214,9 +238,12 @@ def train_B(seed=62001):
 
         for i in range(start, lunhui, batch):
 
-            play=partial(play_B, robot=robot, seed=seed)
+            play=partial(play_B, robot=robot, seed=seed,
+                         use_search=use_search)
 
-            results=pool.map(play, range(i, i+batch))
+            end=min(i+batch, lunhui)
+
+            results=pool.map(play, range(i, end))
 
             episodes=[]
 
@@ -236,11 +263,11 @@ def train_B(seed=62001):
             robot.load_state_dict(learner.state_dict())
 
             # 每80局统计一次训练结果并保存断点
-            if (i+batch)%80==0 or i+batch==lunhui:
+            if (end)%4==0 or end==lunhui:
 
                 n=len(scores)
 
-                print("已经训练了", i+batch, "局")
+                print("已经训练了", end, "局")
                 print("最近", n, "局平均得分：", sum(scores)/n)
                 print("爆顶率：", f"{top_count/n:.2%}")
                 print("平均损失：", sum(losses)/len(losses))
@@ -252,20 +279,20 @@ def train_B(seed=62001):
 
                 robot.save(
                     resume,
-                    episodes=i+batch,
+                    episodes=end,
                     optimizer=optimizer.state_dict(),
                     rng=torch.get_rng_state()
                 )
-
+                robot.save(model, episodes=end, seed=seed)
                 print("断点已保存")
 
-    robot.save("checkpoints/task_b.pt")
+
 
 if __name__ == "__main__":
 
     task="A"
     seed=None
-
+    use_search=True
     # 读取终端输入的参数
     for i in range(len(sys.argv)):
 
@@ -274,7 +301,11 @@ if __name__ == "__main__":
 
         if sys.argv[i]=="--seed":
             seed=int(sys.argv[i+1])
+        if sys.argv[i]=="--search":
+            use_search=True
 
+        if sys.argv[i]=="--no-search":
+            use_search=False
     torch.set_num_threads(1)
 
     # 训练任务A
@@ -291,7 +322,7 @@ if __name__ == "__main__":
         if seed==None:
             seed=62001
 
-        train_B(seed)
+        train_B(seed, use_search)
 
     else:
         print("请输入正确的任务名称")

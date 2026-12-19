@@ -7,9 +7,21 @@ from src.features import readinfo, PieceBag
 from src.agent import Agent
 from src.ppo_agent import PPOAgent
 from src.search import search
+from pathlib import Path
+from src.search import search, search_b
+def b_model_path(use_search):
 
+    path="checkpoints/task_b_expected.pt"
 
-def playgame(seed, player, task="A"):
+    if use_search:
+
+        if Path(path).is_file():
+            return path
+
+        print("还没有搜索版模型，使用原版模型进行搜索")
+
+    return "checkpoints/task_b.pt"
+def playgame(seed, player, task="A", use_search=True):
 
     env=make_env(task, action_mode="placements")
 
@@ -20,17 +32,27 @@ def playgame(seed, player, task="A"):
 
     if task=="B":
         bag=PieceBag()
+        rng=np.random.default_rng([seed, 42021])
 
     while True:
 
         a,b,c,d=readinfo(gamedata, info, task)
 
         if task=="A":
-            do=search(player, gamedata, info, seen_a)
+
+            if use_search:
+                do=search(player, gamedata, info, seen_a)
+            else:
+                do=player.select_action(a,b,c,d,explore=False)
 
         if task=="B":
+
             seen=bag.observe(gamedata, info)
-            do=player.select_action(a,b,c,d,seen,explore=False)
+
+            if use_search:
+                do=search_b(player, gamedata, info, seen, rng)
+            else:
+                do=player.select_action(a,b,c,d,seen,explore=False)
 
         gamedata, reward, final, uptotop, info=env.step(do)
 
@@ -42,9 +64,12 @@ def playgame(seed, player, task="A"):
     return info
 
 if __name__ == "__main__":
+
     task="A"
+    use_search=True
 
     seeds=[i for i in range(1,200)]
+
     for i in range(len(sys.argv)):
 
         if sys.argv[i]=="--task":
@@ -52,6 +77,12 @@ if __name__ == "__main__":
 
         if sys.argv[i]=="--seed":
             seeds=[int(sys.argv[i+1])]
+
+        if sys.argv[i]=="--search":
+            use_search=True
+
+        if sys.argv[i]=="--no-search":
+            use_search=False
 
     # 加载对应的模型
     if task=="A":
@@ -61,7 +92,7 @@ if __name__ == "__main__":
 
     elif task=="B":
 
-        model="checkpoints/task_b.pt"
+        model=b_model_path(use_search)
         player=PPOAgent.load(model)
 
     else:
@@ -74,7 +105,7 @@ if __name__ == "__main__":
 
     for seed in seeds:
 
-        result=playgame(seed, player, task)
+        result=playgame(seed, player, task, use_search)
 
         result["seed"]=seed
 
