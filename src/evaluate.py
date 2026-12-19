@@ -81,7 +81,7 @@ if __name__ == "__main__":
         if sys.argv[i]=="--search":
             use_search=True
 
-        if sys.argv[i]=="--no-search":
+        if sys.argv[i] in ("--nosearch", "--no-search"):
             use_search=False
 
     # 加载对应的模型

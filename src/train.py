@@ -8,7 +8,9 @@ import numpy as np
 from copy import deepcopy
 from pathlib import Path
 from functools import partial
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_EXCEPTION
+from multiprocessing import Array
+from time import monotonic
 
 from tetris_gymnasium.course import make_env
 from src.features import readinfo, PieceBag, placement_features, buried_depth
@@ -80,6 +82,49 @@ def train_A(seed=1145):
 
     robot.save("checkpoints/task_a.pt")  #这个是存放模型的位置
 
+# 每个进程只写自己那一局放了多少块，进度条由主进程统一打印
+search_pieces = None
+
+def init_worker(progress):
+    global search_pieces
+    search_pieces = progress
+    torch.set_num_threads(1)
+
+
+def search_results(pool, play, start, end, progress):
+    jobs = [pool.submit(play, i) for i in range(start, end)]
+    begin = monotonic()
+    terminal = sys.stdout.isatty()
+
+    while True:
+        done, pending = wait(jobs, timeout=2 if terminal else 15,
+                             return_when=FIRST_EXCEPTION)
+
+        for job in done:
+            if job.exception() is not None:
+                job.result()  # 子进程报错时直接显示异常
+
+        # 每局最多 300 块，提前爆顶也算完成一局
+        pieces = sum(300 if job in done else progress[start+j]
+                     for j, job in enumerate(jobs))
+        percent = pieces * 100 // (300 * len(jobs))
+        if pending:
+            percent = min(percent, 99)
+
+        filled = percent // 5
+        bar = "#" * filled + "-" * (20 - filled)
+        seconds = int(monotonic() - begin)
+        print(f"Search [{bar}] {percent:3d}%  {len(done):2d}/{len(jobs)} episodes done  "
+              f"Elapsed {seconds//60:02d}:{seconds%60:02d}",
+              end="\r" if terminal and pending else "\n", flush=True)
+        if not pending:
+            break
+
+    # 仍按原来的种子顺序交给 PPO
+    for job in jobs:
+        yield job.result()
+
+
 def play_B(i, robot, seed, use_search=True):
 
     env=make_env("B", action_mode="placements")
@@ -120,6 +165,9 @@ def play_B(i, robot, seed, use_search=True):
 
         # 执行动作
         gamedata, reward, final, uptotop, info=env.step(do)
+
+        if use_search and search_pieces is not None:
+            search_pieces[i] = info["pieces"]
 
         reward=reward/100
 
@@ -165,7 +213,10 @@ def play_B(i, robot, seed, use_search=True):
 
     return episode, info["score"], info["end_reason"]
 def train_B(seed=62001, use_search=True):
-    lunhui=6080       # 总训练局数
+    if use_search:
+        lunhui=160
+    else:
+        lunhui=6080
     batch=16           # 每批收集的游戏局数
     epochs=8         # 每批数据重复训练次数
     batch_size=128    # 每次梯度更新使用的数据量
@@ -218,7 +269,7 @@ def train_B(seed=62001, use_search=True):
         optimizer.load_state_dict(info["optimizer"])
         torch.set_rng_state(info["rng"])
 
-        print("已恢复之前的训练进度：", start, "局")
+        print(f"Resumed from checkpoint after {start} episodes.")
     elif use_search:
 
         robot=PPOAgent.load(folder / "task_b.pt")
@@ -226,11 +277,18 @@ def train_B(seed=62001, use_search=True):
         learner.load_state_dict(robot.state_dict())
 
     if start>=lunhui:
-        print("已经达到目标局数", start)
+        print(f"Training target reached ({start} episodes).")
         return
 
-    with ProcessPoolExecutor(workers, initializer=torch.set_num_threads,
-                             initargs=(1,)) as pool:
+    progress = None
+    if use_search:
+        progress = Array("i", lunhui, lock=False)
+        print(f"Task B search training | {start}/{lunhui} episodes | "
+              f"{workers} workers | Model updates on {device.upper()}", flush=True)
+        begin = monotonic()
+
+    with ProcessPoolExecutor(workers, initializer=init_worker,
+                             initargs=(progress,)) as pool:
 
         scores=[]
         losses=[]
@@ -243,7 +301,11 @@ def train_B(seed=62001, use_search=True):
 
             end=min(i+batch, lunhui)
 
-            results=pool.map(play, range(i, end))
+            if use_search:
+                print(f"Collecting episodes {i+1}-{end} of {lunhui}", flush=True)
+                results = search_results(pool, play, i, end, progress)
+            else:
+                results=pool.map(play, range(i, end))
 
             episodes=[]
 
@@ -255,22 +317,29 @@ def train_B(seed=62001, use_search=True):
                 if reason=="top_out":
                     top_count+=1
 
-            # 每4局更新一次模型
+            if use_search:
+                print(f"Batch collected. Updating model on {device.upper()} for {epochs} epochs.", flush=True)
             loss=learner.learn(episodes, optimizer, epochs, batch_size)
             losses.append(loss)
 
             # 将训练好的参数同步给CPU上的模型
             robot.load_state_dict(learner.state_dict())
 
-            # 每80局统计一次训练结果并保存断点
+            if use_search:
+                elapsed = monotonic() - begin
+                left = round(elapsed / (end - start) * (lunhui - end))
+                print(f"Search training | {end}/{lunhui} episodes complete | "
+                      f"Estimated time left {left//60}m {left%60:02d}s", flush=True)
+
+            # 统计训练结果并保存断点
             if (end)%4==0 or end==lunhui:
 
                 n=len(scores)
 
-                print("已经训练了", end, "局")
-                print("最近", n, "局平均得分：", sum(scores)/n)
-                print("爆顶率：", f"{top_count/n:.2%}")
-                print("平均损失：", sum(losses)/len(losses))
+                print(f"Episodes completed: {end}")
+                print(f"Average score over the last {n} episodes: {sum(scores)/n:.2f}")
+                print(f"Top-out rate: {top_count/n:.2%}")
+                print(f"Average loss: {sum(losses)/len(losses):.6f}")
 
                 # 清空统计数据
                 scores.clear()
@@ -284,7 +353,7 @@ def train_B(seed=62001, use_search=True):
                     rng=torch.get_rng_state()
                 )
                 robot.save(model, episodes=end, seed=seed)
-                print("断点已保存")
+                print("Checkpoint saved.", flush=True)
 
 
 
@@ -304,7 +373,7 @@ if __name__ == "__main__":
         if sys.argv[i]=="--search":
             use_search=True
 
-        if sys.argv[i]=="--no-search":
+        if sys.argv[i] in ("--nosearch", "--no-search"):
             use_search=False
     torch.set_num_threads(1)
 
@@ -322,7 +391,12 @@ if __name__ == "__main__":
         if seed==None:
             seed=62001
 
-        train_B(seed, use_search)
+        # 第一阶段，普通 PPO 训练
+        train_B(seed, use_search=False)
+
+        # 第二阶段，从普通 PPO 的权重开始搜索训练
+        if use_search:
+            train_B(seed+6080, use_search=True)
 
     else:
         print("请输入正确的任务名称")

@@ -356,7 +356,8 @@ def search_b(player, gamedata, info, seen, rng, training=False):
     def future(board, piece, bag, remaining, old_depth, third=None):
         sim = game_b.env
         sim.board = np.pad(board * 2, ((0, 4), (4, 4)), constant_values=1)
-        sim.active_tetromino = sim.tetrominoes[piece]
+        piece_id = [0, 5, 6, 1, 3, 2, 4, 7, 8, 9]  # PieceBag 编号对应的环境编号
+        sim.active_tetromino = sim.tetrominoes[piece_id[piece]]
         sim.reset_tetromino_position()
 
         # 最后一块也可能爆顶，所以先判断碰撞
