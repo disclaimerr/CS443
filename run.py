@@ -1,97 +1,119 @@
-#这个程序是用来启动游戏的输入run.py --task A --seed 132 --render (见老师文件)，可以启动这个游戏，让ai玩
-import numpy as np
-
-import sys
-import pygame as pg
-
-from src.agent import Agent
-from src.ppo_agent import PPOAgent
-from src.features import readinfo, PieceBag
-from tetris_gymnasium.course import make_env
-from tetris_gymnasium.desktop.app import App
-from src.search import search, search_b
-from src.evaluate import b_model_path
-if __name__ == "__main__":
-    render = False   #默认值，这一部分是来读取终端的信息的，例如   run.py --task A --seed 132 --render或者run.py --task A --seed 132，不显示图片就不加render
-    seed = 42
-    task = "A"
-    use_search = True
-    for i in range(len(sys.argv)):
-        if sys.argv[i]=="--task":
-            task=sys.argv[i + 1]
-
-        if sys.argv[i]=="--seed":
-            seed=int(sys.argv[i + 1])
-
-        if sys.argv[i]=="--render":
-            render=True
-        if sys.argv[i]=="--search":
-            use_search=True
-        if sys.argv[i]=="--no-search":
-            use_search=False
-
-    if task=="A":
-        a="checkpoints/task_a.pt"
-        robot=Agent.load(a)
-        seen_a=[]
-
-    if task=="B":
-
-        a=b_model_path(use_search)
-
-        robot=PPOAgent.load(a)
-
-        bag=PieceBag()
-
-        rng=np.random.default_rng([seed, 42021])
-
-    env=make_env(task, action_mode="placements")
-    gamedata, info=env.reset(seed=seed)
+"""团队运行入口。Task A 沿用原策略，Task B 默认用 Double DQN，可切换到 PPO。"""
+import argparse
+from pathlib import Path
 
 
-    if render:        # 打开老师提供的窗口
-        window=App(task, seed)
-        window.env.close()
-        window.env=env
-        window.obs=gamedata
-        window.info=info
-        window.draw()
+ROOT = Path(__file__).resolve().parent
 
-    running = True
 
-    while running:
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", type=str.upper, choices=("A", "B"), default="A")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--render", action="store_true")
+    parser.add_argument("--algo", "--algorithm", type=str.lower, choices=("dqn", "ppo"),
+                        default="dqn", help="Task B 默认 dqn，使用 ppo 可运行团队原方案")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--search", dest="search", action="store_true", help="启用搜索（默认）")
+    mode.add_argument("--no-search", "--nosearch", dest="search", action="store_false")
+    mode.add_argument("--checkpoint", type=Path, help="Task B DQN 自定义权重，自带搜索配置")
+    parser.set_defaults(search=True)
+    args = parser.parse_args(argv)
+    if not 0 <= args.seed < 2**32:
+        parser.error("seed must be in [0, 2**32)")
+    if args.task == "A" and args.algo == "ppo":
+        parser.error("PPO 仅支持 Task B")
+    if args.checkpoint is not None and (args.task != "B" or args.algo != "dqn"):
+        parser.error("--checkpoint 仅适用于 Task B DQN")
+    return args
 
-        a, b, c, d=readinfo(gamedata, info, task)
-        if task=="A":
-            if use_search:
-                do=search(robot, gamedata, info, seen_a)
-            else:
-                do=robot.select_action(a,b,c,d,explore=False)
 
-        if task=="B":
-            seen=bag.observe(gamedata, info)
+def play_dqn(args):
+    """复用 DQN 的评估流程，搜索宽度和输入格式由权重决定。"""
+    import torch
+    from src.dqn_agent import BASE_MODEL, SEARCH_MODEL, DQNAgent
+    from src.evaluate_dqn import playgame
 
-            if use_search:
-                do=search_b(robot, gamedata, info, seen, rng)
-            else:
-                do=robot.select_action(a,b,c,d,seen,explore=False)
+    torch.set_num_threads(1)
+    path = args.checkpoint or (SEARCH_MODEL if args.search else BASE_MODEL)
+    player = DQNAgent.load(path)
+    viewer = None
+    if args.render:
+        from src.dqn_playback import Playback
+        viewer = Playback
+    return playgame(args.seed, player, viewer_class=viewer)
 
-        gamedata, reward, final, uptotop, info=env.step(do)
 
-        if render:
-            window.obs=gamedata
-            window.info=info
-            window.done=final or uptotop
+def play_team(args):
+    """保留团队的 Task A 和 Task B PPO 选点、搜索及回放逻辑。"""
+    import numpy as np
+    from src.agent import Agent
+    from src.features import PieceBag, readinfo
+    from src.ppo_agent import PPOAgent
+    from src.search import search, search_b
+    from tetris_gymnasium.course import make_env
+
+    models = ROOT / "checkpoints"
+    if args.task == "A":
+        player = Agent.load(models / "task_a.pt")
+        seen_a = []
+    else:
+        path = models / "task_b_expected.pt"
+        if not args.search or not path.is_file():
+            path = models / "task_b.pt"
+        player = PPOAgent.load(path)
+        bag = PieceBag()
+        rng = np.random.default_rng([args.seed, 42021])
+
+    env = make_env(args.task, action_mode="placements")
+    window = None
+    try:
+        obs, info = env.reset(seed=args.seed)
+        if args.render:
+            import pygame as pg
+            from tetris_gymnasium.desktop.app import App
+            window = App(args.task, args.seed)
+            window.env.close()
+            window.env, window.obs, window.info = env, obs, info
             window.draw()
-            pg.time.wait(100)
 
-        if final or uptotop:
-            break
-    print("本局官方得分：", info["score"])
+        while True:
+            if args.task == "A":
+                if args.search:
+                    action = search(player, obs, info, seen_a)
+                else:
+                    action = player.select_action(*readinfo(obs, info, "A"), explore=False)
+            else:
+                seen = bag.observe(obs, info)
+                if args.search:
+                    action = search_b(player, obs, info, seen, rng)
+                else:
+                    action = player.select_action(*readinfo(obs, info, "B"), seen, explore=False)
 
-    if render:             #最后停1s
-        if running:
+            obs, _, terminated, truncated, info = env.step(action)
+            done = terminated or truncated
+            if window is not None:
+                window.obs, window.info, window.done = obs, info, done
+                window.draw()
+                pg.time.wait(100)
+            if done:
+                return info
+    finally:
+        env.close()
+        if window is not None:
             pg.time.wait(1000)
+            pg.quit()
 
-        pg.quit()
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.task == "B" and args.algo == "dqn":
+        result = play_dqn(args)
+    else:
+        result = play_team(args)
+    print("本局官方得分：", result["score"])
+
+
+if __name__ == "__main__":
+    main()
 
