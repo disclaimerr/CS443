@@ -109,10 +109,10 @@ class PPOAgent(nn.Module):
 
         device = self.scale.device
 
-        # 将多局游戏的数据分别取出来
+
         inputs, masks, actions, old_logp, advantages, returns = zip(*episodes)
 
-        # 将多局游戏的数据合并
+
         inputs = np.concatenate(inputs)
         masks = np.concatenate(masks)
         actions = np.concatenate(actions)

@@ -16,7 +16,7 @@ from src.dqn_search import PlacementSearch
 SRC_DIR = Path(__file__).resolve().parent
 CHECKPOINTS = SRC_DIR.parent / "checkpoints"
 SEARCH_MODEL = CHECKPOINTS / "task_b_dqn.pt"
-BASE_MODEL = CHECKPOINTS / "task_b_dqn_base.pt"
+BASE_MODEL = SEARCH_MODEL  # 开关搜索共用同一份权重
 INPUT_FORMAT = {
     "shape": (4 * WIDTH, len(COLUMNS) + 1), "candidate_features": COLUMNS,
     "transform": "sqrt_counts", "last_column": "remaining_piece_ratio",

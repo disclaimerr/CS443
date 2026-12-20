@@ -30,9 +30,9 @@ class TaskBDQNTests(unittest.TestCase):
         from run import main
 
         cases = [
-            ([], SEARCH_MODEL),
+            (["--algo", "dqn"], SEARCH_MODEL),
             (["--algo", "DQN", "--no-search"], BASE_MODEL),
-            (["--checkpoint", str(BASE_MODEL)], BASE_MODEL),
+            (["--algo", "dqn", "--checkpoint", "custom.pt"], Path("custom.pt")),
         ]
         for flags, expected in cases:
             with self.subTest(flags=flags), patch.object(DQNAgent, "load") as load, \
@@ -48,10 +48,13 @@ class TaskBDQNTests(unittest.TestCase):
         with patch("run.play_team", return_value={"score": 12}) as play, patch("builtins.print"):
             main(["--task", "A"])
             self.assertEqual(play.call_args.args[0].task, "A")
+            main(["--task", "B"])
+            args = play.call_args.args[0]
+            self.assertEqual((args.algo, args.search), ("ppo", True))
             main(["--task", "B", "--algo", "ppo", "--no-search"])
             args = play.call_args.args[0]
             self.assertEqual((args.task, args.algo, args.search), ("B", "ppo", False))
-            self.assertEqual(play.call_count, 2)
+            self.assertEqual(play.call_count, 3)
 
     def test_bag_mapping_and_legal_actions(self):
         env, obs, info = self.reset()
@@ -200,7 +203,8 @@ class TaskBDQNTests(unittest.TestCase):
         self.assertEqual(SEARCH_MODEL.parent, src.parent / "checkpoints")
         self.assertEqual(BASE_MODEL.parent, src.parent / "checkpoints")
         player = DQNAgent.load(SEARCH_MODEL)
-        base = DQNAgent.load(BASE_MODEL)
+        base, path = load_player(search=False)
+        self.assertEqual(path, SEARCH_MODEL)
         self.assertEqual(player.input_format, base.input_format)
         self.assertIsNone(base.search)
         self.assertEqual(player.search.width, 5)

@@ -1,4 +1,4 @@
-"""团队运行入口。Task A 沿用原策略，Task B 默认用 Double DQN，可切换到 PPO。"""
+"""Task A 使用 Double DQN，Task B 默认使用 PPO，可切换到 Double DQN。"""
 import argparse
 from pathlib import Path
 
@@ -12,19 +12,21 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--algo", "--algorithm", type=str.lower, choices=("dqn", "ppo"),
-                        default="dqn", help="Task B 默认 dqn，使用 ppo 可运行团队原方案")
+                        help="Task B 默认 ppo，使用 dqn 可切换到 Double DQN")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--search", dest="search", action="store_true", help="启用搜索（默认）")
     mode.add_argument("--no-search", "--nosearch", dest="search", action="store_false")
     parser.add_argument("--checkpoint", type=Path, help="Task B DQN 权重，可用搜索开关覆盖推理配置")
     parser.set_defaults(search=None)
     args = parser.parse_args(argv)
+    if args.algo is None:
+        args.algo = "ppo" if args.task == "B" else "dqn"
     if not 0 <= args.seed < 2**32:
         parser.error("seed must be in [0, 2**32)")
     if args.task == "A" and args.algo == "ppo":
         parser.error("PPO 仅支持 Task B")
     if args.checkpoint is not None and (args.task != "B" or args.algo != "dqn"):
-        parser.error("--checkpoint 仅适用于 Task B DQN")
+        parser.error("--checkpoint 仅适用于 --task B --algo dqn")
     if args.search is None and args.checkpoint is None:
         args.search = True
     return args
@@ -58,10 +60,7 @@ def play_team(args):
         player = Agent.load(models / "task_a.pt")
         seen_a = []
     else:
-        path = models / "task_b_expected.pt"
-        if not args.search or not path.is_file():
-            path = models / "task_b.pt"
-        player = PPOAgent.load(path)
+        player = PPOAgent.load(models / "task_b.pt")
         bag = PieceBag()
         rng = np.random.default_rng([args.seed, 42021])
 

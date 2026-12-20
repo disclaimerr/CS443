@@ -2,7 +2,6 @@
 
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -14,16 +13,7 @@ from src.search import search, search_b
 
 
 def b_model_path(use_search):
-
-    path="checkpoints/task_b_expected.pt"
-
-    if use_search:
-
-        if Path(path).is_file():
-            return path
-
-        print("还没有搜索版模型，使用原版模型进行搜索")
-
+    # 搜索开关只影响选点方式，保留原来的函数接口。
     return "checkpoints/task_b.pt"
 
 
@@ -71,7 +61,7 @@ def playgame(seed, player, task="A", use_search=True):
     return info
 
 
-# Windows 下每个子进程启动时接收一次模型，之后只需分配种子。
+
 def init_worker(player, task, use_search):
     global worker_player, worker_task, worker_search
     torch.set_num_threads(1)
@@ -85,7 +75,7 @@ def play_seed(seed):
 
 
 def evaluate_games(seeds, player, task, use_search):
-    # 只测一局时直接运行，省去启动子进程的时间。
+
     if len(seeds) == 1:
         yield playgame(seeds[0], player, task, use_search)
         return
@@ -94,7 +84,7 @@ def evaluate_games(seeds, player, task, use_search):
     print(f"Evaluating {len(seeds)} games with {workers} workers...", flush=True)
     with ProcessPoolExecutor(max_workers=workers, initializer=init_worker,
                              initargs=(player, task, use_search)) as pool:
-        # map 按种子顺序返回结果，统计和输出都留给主进程。
+
         yield from pool.map(play_seed, seeds)
 
 
@@ -154,7 +144,7 @@ if __name__ == "__main__":
 
     print("测试局数：", len(results))
 
-    total=0              #计算平均分
+    total=0
 
     for i in results:
         total = total + i["score"]
@@ -162,7 +152,7 @@ if __name__ == "__main__":
     print("平均官方得分：", average)
 
 
-    topboom=0  #计算爆顶率
+    topboom=0
 
     for i in results:
         if i["end_reason"] == "top_out":
@@ -173,7 +163,7 @@ if __name__ == "__main__":
 
 
 
-    xigama=0  #计算标准差/
+    xigama=0
     for i in results:
         aa = i["score"] - average
         xigama = xigama + aa * aa

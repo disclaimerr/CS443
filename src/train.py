@@ -196,16 +196,15 @@ def play_B(i, robot, seed, use_search=True):
 
     env.close()
 
-    # 将记录的数据分别取出来
+
     inputs, masks, actions, log_probs, values, rewards=zip(*steps)
 
-    # 计算优势
+
     advantages=gae(rewards, values)
 
-    # 计算Critic的训练目标
+
     returns=advantages+np.array(values, dtype=np.float32)
 
-    # 整理成learn函数需要的格式
     episode=(
         np.concatenate(inputs) if use_search else np.stack(inputs),
         np.array(masks, dtype=bool),
