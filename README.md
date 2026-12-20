@@ -116,3 +116,4 @@ Run `python -m unittest src.test_dqn src.test_dqn_fast -v` to check Task B Doubl
 - For Task A, Wang Changjin used Codex to help read the project files and give some advice and revise parts of `src/search.py`.
 - For Task B, AI helped us structure the PPO agent and its search algorithm, calculate placement features, and implement parallel data collection during training. We incorporated parts of the generated code into our own implementation.
 - AI generated the entire `src/lookahead.py` module for Task B. The course interface was too slow for repeated simulations. This module speeds up the search by computing legal placements and the resulting boards in batches for each possible next piece.
+- For Task B Double DQN, we used Codex to help implement and test the placement search and to verify the training results and README commands.
