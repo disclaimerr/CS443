@@ -8,9 +8,12 @@ import numpy as np
 import torch
 
 from src.dqn_agent import BASE_MODEL, SEARCH_MODEL, DQNAgent
-from src.evaluate_dqn import output_path, playgame
+from src.dqn_features import LIMIT, WIDTH, board_features
+from src.dqn_search import PlacementSearch, _drop
+from src.evaluate_dqn import load_player, output_path, playgame, summarize
 from src.features import PieceBag, readinfo
 from tetris_gymnasium.course import make_env
+from tetris_gymnasium.desktop.core import BoardSnapshot, enumerate_placements
 
 
 class TaskBDQNTests(unittest.TestCase):
@@ -71,45 +74,152 @@ class TaskBDQNTests(unittest.TestCase):
             obs["next_piece"] = object()  # B 不允许读取预览
             raw = readinfo(obs, info, "B")
             state = player.prepare_state(*raw, seen)
-            self.assertTrue(np.all(state[1] <= obs["action_mask"]))
-            self.assertEqual(state[1].sum(), 5)
+            np.testing.assert_array_equal(state[1], obs["action_mask"])
             action = player.select_action(*state)
+            self.assertEqual(obs["action_mask"][action], 1)
             self.assertEqual(action, player.select_action(*raw, seen))
             obs, _, _, _, info = env.step(action)
 
+    def test_training_search_and_exploration(self):
+        _, obs, info = self.reset()
+        player = DQNAgent(epsilon=0)
+        state = player.prepare_state(*readinfo(obs, info, "B"), PieceBag().observe(obs, info))
+        with patch.object(player.search, "choose", wraps=player.search.choose) as search:
+            action = player.select_action(*state, explore=True)
+            search.assert_called_once()
+            self.assertEqual(state[1][action], 1)
+            player.epsilon = 1
+            with patch("random.choice", side_effect=lambda candidates: candidates[-1]) as choice:
+                action = player.select_action(*state, explore=True)
+                np.testing.assert_array_equal(choice.call_args.args[0], np.flatnonzero(state[1]))
+                self.assertEqual(state[1][action], 1)
+            search.assert_called_once()
+
+    def test_search_uses_q_for_pruning_and_bellman_for_choice(self):
+        search = PlacementSearch(width=2)
+        q = np.array([1000, 10, 1, 12])
+        rewards = np.array([0, 2, 8, 1])
+        boards = np.arange(4)
+        with patch.object(search, "expected_q", return_value=np.array([3, 2])) as future:
+            action = search.choose(np.array([1, 2, 3]), q, rewards, boards,
+                                   np.zeros(10), 0.5, None)
+        np.testing.assert_array_equal(future.call_args.args[0], [3, 1])
+        self.assertEqual(action, 1)  # 2 + 0.5 × 2 > 1 + 0.5 × 3
+
+    def test_expected_q_takes_max_before_mean(self):
+        search = PlacementSearch()
+        boards = np.zeros((2, 20, WIDTH), dtype=np.uint8)
+        possible = [0, 1]
+        sizes = [len(search.layouts[k]) for k in possible]
+        self.assertNotEqual(*sizes)
+
+        def predict(landed, lines):
+            values = np.zeros((2, sum(sizes)))
+            values[:, 0] = [1, 6]
+            values[:, -1] = [9, 2]
+            return values.ravel()
+
+        np.testing.assert_allclose(search.expected_q(boards, possible, predict), [5, 4])
+        boards[0, 1, WIDTH // 2] = 1  # I 与 O 均出生失败
+        np.testing.assert_array_equal(search.expected_q(boards[:1], possible, None), [0])
+
+    def test_vectorized_drop_matches_course_bfs(self):
+        search = PlacementSearch()
+        board = np.zeros((20, WIDTH), dtype=np.uint8)
+        board[-2:, :] = 1
+        board[-2:, 4:6] = 0
+        board[-3, :2] = 1
+        padded = np.pad(board * 2, ((0, 4), (4, 4)), constant_values=1)
+        for piece, layouts in zip(search.pieces, search.layouts):
+            x = WIDTH // 2 - len(piece.matrix) // 2 + 4
+            choices = enumerate_placements(BoardSnapshot(padded, piece, x, 0, WIDTH, 20, 4))
+            landed, lines = _drop(board[None], layouts)
+            expected = {((c.board > 0).tobytes(), c.lines) for c in choices}
+            actual = {(b.tobytes(), n) for b, n in zip(landed, lines)}
+            self.assertEqual(actual, expected, msg=f"piece {piece.id}")
+
+    def test_last_move_has_no_future(self):
+        player = DQNAgent()
+        features = board_features(np.zeros((3, 20, WIDTH), np.uint8), np.array([2, 1, 4]))
+        inputs = player.build_input(features, None, 1 / LIMIT)
+        q = player.online_net(torch.from_numpy(inputs)).detach().numpy()
+        np.testing.assert_allclose(q[:, 0], [4 + 1 / WIDTH, 1 + 1 / WIDTH, 16 + 1 / WIDTH])
+        with patch.object(player.search, "choose") as search:
+            action = player.select_action(features, [1, 1, 0], (None, None), 1 / LIMIT)
+            self.assertEqual(action, 0)
+            search.assert_not_called()
+
     def test_training_and_reload(self):
+        torch.manual_seed(1145)
         env, obs, info = self.reset()
         player = DQNAgent(batch_size=2, target_update_interval=1)
         bag = PieceBag()
-        before = player.online_net.linear.weight.detach().clone()
+        before = player.online_net.future[-1].weight.detach().clone()
         state = player.prepare_state(*readinfo(obs, info, "B"), bag.observe(obs, info))
         for _ in range(2):
             action = player.select_action(*state)
             obs, reward, _, _, info = env.step(action)
             nxt = player.prepare_state(*readinfo(obs, info, "B"), bag.observe(obs, info))
-            player.remember(state, action, reward / 12, nxt, False)
+            self.assertAlmostEqual(state[0][action, 0], reward / WIDTH, places=5)
+            player.remember(state, action, reward / WIDTH, nxt, False)
             np.testing.assert_array_equal(player.replay[-1].next_valid_mask, nxt[1])
             state = nxt
         self.assertTrue(np.isfinite(player.learn()))
-        self.assertFalse(torch.equal(before, player.online_net.linear.weight))
-        candidate = player.for_evaluation(0.3)
+        self.assertFalse(torch.equal(before, player.online_net.future[-1].weight))
+        for p, q in zip(player.online_net.parameters(), player.target_net.parameters()):
+            self.assertTrue(torch.equal(p, q))
+        player.remember(state, 0, 0, None, True)
+        self.assertFalse(player.replay[-1].next_valid_mask.any())
         with TemporaryDirectory() as folder:
             output = Path(folder) / "dqn.pt"
-            candidate.save(output)
+            player.save(output)
             with self.assertRaises(FileExistsError):
-                candidate.save(output)
+                player.save(output)
             loaded = DQNAgent.load(output)
-        for p, q in zip(candidate.online_net.parameters(), loaded.online_net.parameters()):
+        for p, q in zip(player.online_net.parameters(), loaded.online_net.parameters()):
             self.assertTrue(torch.equal(p, q))
 
-    def test_separate_weights(self):
+    def test_double_dqn_target_uses_best_legal_online_action(self):
+        player = DQNAgent(search_width=0, gamma=0.5, batch_size=1)
+        features = board_features(np.zeros((3, 20, WIDTH), np.uint8), np.arange(3))
+        state = (features, [1, 1, 0], None, 1.0)
+        player.remember(state, 0, 1.0, state, False)
+        prediction = torch.tensor([[0.0]], requires_grad=True)
+        # 在线网络给无效动作最高分，合法动作中第 1 号优于第 0 号。
+        scores = torch.tensor([[[2.0], [5.0], [99.0]]])
+        with patch.object(player.online_net, "forward", side_effect=[prediction, scores]), \
+                patch.object(player.target_net, "forward", return_value=torch.tensor([[4.0]])) as target:
+            loss = player.learn()
+        expected = player.replay[-1].next_inputs[[1]]
+        np.testing.assert_array_equal(target.call_args.args[0].numpy(), expected)
+        # 目标为 1 + 0.5 × 4 = 3，预测为 0 时 Smooth L1 损失为 2.5。
+        self.assertAlmostEqual(loss, 2.5)
+
+    def test_fixed_checkpoint_search_override(self):
         src = Path(__file__).resolve().parent
         self.assertEqual(SEARCH_MODEL.parent, src / "checkpoints")
         self.assertEqual(BASE_MODEL.parent, src / "checkpoints")
-        self.assertEqual(DQNAgent.load(SEARCH_MODEL).input_format["shape"], (48, 21))
-        self.assertEqual(DQNAgent.load(BASE_MODEL).input_format["shape"], (48, 17))
+        player = DQNAgent.load(SEARCH_MODEL)
+        base = DQNAgent.load(BASE_MODEL)
+        self.assertEqual(player.input_format, base.input_format)
+        self.assertIsNone(base.search)
+        self.assertEqual(player.search.width, 5)
+        without, path = load_player(SEARCH_MODEL, False)
+        self.assertEqual(path, SEARCH_MODEL)
+        self.assertIsNone(without.search)
+        for p, q in zip(player.online_net.parameters(), without.online_net.parameters()):
+            self.assertTrue(torch.equal(p, q))
+        self.assertEqual(load_player(BASE_MODEL, True)[0].search.width, 5)
         with self.assertRaises(ValueError):
             DQNAgent.load(src.parent / "checkpoints" / "task_b.pt")  # 团队原有的 PPO
+
+    def test_summary_includes_top_out(self):
+        # 第 300 块也可能触发出生失败，不能只按放置数判断。
+        stats = summarize([{"score": 0, "pieces": LIMIT, "end_reason": "top_out"},
+                           {"score": 24, "pieces": LIMIT, "end_reason": "piece_limit"}])
+        self.assertEqual(stats["mean_score"], 12)
+        self.assertAlmostEqual(stats["sample_std"], np.sqrt(288))
+        self.assertEqual(stats["top_out_rate"], 0.5)
 
     def test_output_paths(self):
         from argparse import ArgumentTypeError

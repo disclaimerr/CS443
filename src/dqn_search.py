@@ -1,14 +1,9 @@
 """Task B 两步搜索。只从公开的候选棋盘和团队 PieceBag 推演。"""
 import numpy as np
 
-from src.dqn_features import SEARCH_COLUMNS, SEARCH_PRIOR, SEARCH_SCALES, board_features
 from src.features import shapes
 from tetris_gymnasium.course import TASK_PROFILES
 from tetris_gymnasium.desktop.core import BoardSnapshot, enumerate_placements, make_pieces
-
-
-LOOKAHEAD = 0.92
-LINE_COLUMNS = [SEARCH_COLUMNS.index(name) for name in ("lines_cleared", "multi_line_bonus")]
 
 
 def _landings(matrix, width):
@@ -56,7 +51,6 @@ class PlacementSearch:
         if not 1 <= width <= profile["width"] * 4:
             raise ValueError("Task B search width must be in [1, 48]")
         self.width = width
-        self.prior = np.asarray(SEARCH_PRIOR, dtype=np.float32)
         self.pieces = make_pieces(profile["piece_set"])
         self.layouts = [_landings(p.matrix, profile["width"]) for p in self.pieces]
 
@@ -75,63 +69,43 @@ class PlacementSearch:
         # 第十块已出现，下一块属于新的完整袋。
         return remaining if remaining.size else np.arange(len(self.pieces))
 
-    def _crowded(self, board, piece_id):
-        """高堆积时顶部横移或旋转可能被挡住，改用课程 BFS 严格检查可达性。"""
+    def _crowded(self, board, piece_id, predict):
+        """顶部有遮挡时，用课程 BFS 检查可达性。出生失败的分支没有后续回报。"""
         piece = self.pieces[piece_id]
         height, width = board.shape
         n = len(piece.matrix)
         x = width // 2 - n // 2
-        if (board[:n, x:x + n] & piece.matrix).any():
-            failed = np.zeros(len(SEARCH_COLUMNS), dtype=np.float32)
-            failed[-1] = 1
-            return failed
-        # 引擎的 1 表示墙体，已落定的方格用 2 表示。
+        if np.any(board[:n, x:x + n] & (piece.matrix != 0)):
+            return 0.0
         padded = np.pad(board * 2, ((0, 4), (4, 4)), constant_values=1)
         choices = enumerate_placements(BoardSnapshot(padded, piece, x + 4, 0, width, height, 4))
-        features = board_features(np.stack([p.board for p in choices]),
-                                  np.array([p.lines for p in choices]), search=True)
-        return features[(features @ self.prior).argmax()]
+        boards = np.stack([p.board for p in choices])
+        lines = np.array([p.lines for p in choices])
+        return predict(boards, lines).max()
 
-    def expected_features(self, boards, possible):
-        """每一种可能的下一块独立选最佳落点，然后对各块等概率求期望。"""
-        expected = np.empty((len(boards), len(SEARCH_COLUMNS)), dtype=np.float32)
+    def expected_q(self, boards, possible, predict):
+        """先对每种下一块取最大合法 Q，再按袋内剩余种类等概率求期望。"""
+        expected = np.empty(len(boards), dtype=np.float32)
         crowded = boards[:, :4].any(axis=(1, 2))
         for i in np.flatnonzero(crowded):
-            expected[i] = np.mean([self._crowded(boards[i], k) for k in possible], axis=0)
+            expected[i] = np.mean([self._crowded(boards[i], k, predict) for k in possible])
         if not crowded.all():
             groups = [self.layouts[k] for k in possible]
             layouts = np.concatenate(groups)
             landed, lines = _drop(boards[~crowded], layouts)
-            values = board_features(landed, lines, search=True).reshape(-1, len(layouts), len(SEARCH_COLUMNS))
-            scores = values @ self.prior
-            best = []
-            start = 0
-            for group in groups:
-                end = start + len(group)
-                indices = start + scores[:, start:end].argmax(axis=1)
-                best.append(values[np.arange(len(values)), indices])
-                start = end
-            expected[~crowded] = np.mean(best, axis=0)
+            scores = predict(landed, lines).reshape(-1, len(layouts))
+            # 同一种方块的所有朝向和落点在相邻列中，各种方块的落点数可以不同。
+            starts = np.cumsum([0] + [len(group) for group in groups[:-1]])
+            best = np.maximum.reduceat(scores, starts, axis=1)
+            expected[~crowded] = best.mean(axis=1)
         return expected
 
-    def prepare(self, a, b, c, d, seen):
-        """a 为基础特征，b 为合法掩码，c 为候选棋盘，d 为剩余块数比例。"""
-        valid = np.flatnonzero(b)
-        lines = a[valid, 0]
-        raw = board_features(c[valid], lines, search=True)
-        if round(d * TASK_PROFILES["B"]["max_pieces"]) == 1:
-            keep = np.flatnonzero(lines == lines.max())
-        else:
-            keep = np.argsort(-(raw @ self.prior), kind="stable")[:self.width]
-            future = self.expected_features(c[valid[keep]], self.possible_pieces(seen))
-            # 本步消行完整保留一次，其余特征以第二步的期望棋盘为主。
-            future[:, LINE_COLUMNS] += raw[keep][:, LINE_COLUMNS]
-            raw[keep] = (1 - LOOKAHEAD) * raw[keep] + LOOKAHEAD * future
-
-        # 保留原始动作编号，Agent 的探索与 Double DQN 更新都使用剪枝后的掩码。
-        features = np.zeros((len(b), len(SEARCH_COLUMNS)), dtype=np.float32)
-        mask = np.zeros_like(b)
-        features[valid[keep]] = raw[keep] / SEARCH_SCALES
-        mask[valid[keep]] = 1
-        return features, mask
+    def choose(self, valid, q, rewards, boards, seen, gamma, predict):
+        """用在线网络筛选根动作，再用一步 Bellman 展开重新排序。"""
+        roots = valid[np.argsort(-q[valid], kind="stable")[:self.width]]
+        if len(roots) == 1:
+            return int(roots[0])
+        future = self.expected_q(boards[roots], self.possible_pieces(seen), predict)
+        values = rewards[roots] + gamma * future
+        return int(roots[values.argmax()])
 

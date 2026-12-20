@@ -7,8 +7,10 @@ from statistics import mean, stdev
 import torch
 
 from src.dqn_agent import BASE_MODEL, SEARCH_MODEL, SRC_DIR, DQNAgent
+from src.dqn_features import WIDTH
+from src.dqn_search import PlacementSearch
 from src.features import PieceBag, readinfo
-from tetris_gymnasium.course import TASK_PROFILES, make_env
+from tetris_gymnasium.course import make_env
 
 
 def playgame(seed, player, *, training=False, viewer_class=None):
@@ -32,9 +34,8 @@ def playgame(seed, player, *, training=False, viewer_class=None):
             done = terminated or truncated
             next_state = None if done else read_state(obs, info)
             if training:
-                # 只缩放学习用奖励，评估始终读取环境记录的官方分数。
-                reward /= TASK_PROFILES["B"]["width"]
-                player.remember(state, action, reward, next_state, done)
+                # 搜索影响采样策略。回放只存真实转移和完整合法掩码。
+                player.remember(state, action, reward / WIDTH, next_state, done)
                 player.learn()
             if viewer is not None:
                 viewer.show(obs, info, done)
@@ -62,10 +63,21 @@ def summarize(results):
 def add_model_options(parser):
     parser.add_argument("--task", choices=["B"], default="B")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--search", dest="checkpoint", action="store_const", const=SEARCH_MODEL)
-    mode.add_argument("--no-search", dest="checkpoint", action="store_const", const=BASE_MODEL)
-    mode.add_argument("--checkpoint", type=Path, help="自动读取模型的搜索配置")
-    parser.set_defaults(checkpoint=SEARCH_MODEL)
+    mode.add_argument("--search", dest="search", action="store_true")
+    mode.add_argument("--no-search", dest="search", action="store_false")
+    parser.add_argument("--checkpoint", type=Path, help="固定模型，可用搜索开关覆盖推理配置")
+    parser.set_defaults(search=None)
+
+
+def load_player(checkpoint=None, search=None):
+    """未指定文件时沿用两套训练模式，指定后可固定网络只切换推理搜索。"""
+    path = checkpoint or (BASE_MODEL if search is False else SEARCH_MODEL)
+    player = DQNAgent.load(path)
+    if search is False:
+        player.search = None
+    elif search is True and player.search is None:
+        player.search = PlacementSearch()
+    return player, path
 
 
 def seed_number(value):
@@ -98,9 +110,9 @@ def main():
         parser.error("请指定新的 .json 文件")
 
     torch.set_num_threads(1)
-    player = DQNAgent.load(args.checkpoint)
-    width = player.input_format.get("search_width", 0)
-    print(f"Task B Double DQN | {args.checkpoint.name} | search_width={width}")
+    player, path = load_player(args.checkpoint, args.search)
+    width = player.search.width if player.search else 0
+    print(f"Task B Double DQN | {path.name} | search_width={width}")
     results = []
     for seed in seeds:
         row = playgame(seed, player)
@@ -113,7 +125,7 @@ def main():
     print(f"episodes={len(seeds)} mean={stats['mean_score']:.2f} "
           f"sample_std={deviation} top_out_rate={stats['top_out_rate']:.2%}")
     if args.json:
-        report = {"task": "B", "algorithm": "DoubleDQN", "checkpoint": args.checkpoint.name,
+        report = {"task": "B", "algorithm": "DoubleDQN", "checkpoint": path.name,
                   "search_width": width, "seeds": seeds, "summary": stats, "results": results}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         with args.json.open("x", encoding="utf8") as file:
