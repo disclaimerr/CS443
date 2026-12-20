@@ -197,8 +197,8 @@ class TaskBDQNTests(unittest.TestCase):
 
     def test_fixed_checkpoint_search_override(self):
         src = Path(__file__).resolve().parent
-        self.assertEqual(SEARCH_MODEL.parent, src / "checkpoints")
-        self.assertEqual(BASE_MODEL.parent, src / "checkpoints")
+        self.assertEqual(SEARCH_MODEL.parent, src.parent / "checkpoints")
+        self.assertEqual(BASE_MODEL.parent, src.parent / "checkpoints")
         player = DQNAgent.load(SEARCH_MODEL)
         base = DQNAgent.load(BASE_MODEL)
         self.assertEqual(player.input_format, base.input_format)
@@ -220,6 +220,19 @@ class TaskBDQNTests(unittest.TestCase):
         self.assertEqual(stats["mean_score"], 12)
         self.assertAlmostEqual(stats["sample_std"], np.sqrt(288))
         self.assertEqual(stats["top_out_rate"], 0.5)
+
+    def test_training_checkpoint_paths(self):
+        from src.train_dqn import main
+
+        folder = Path(__file__).resolve().parents[1] / "checkpoints"
+        with TemporaryDirectory(dir=folder) as tmp, patch("src.train_dqn.train_B") as train:
+            custom = Path(tmp) / "custom.pt"
+            with patch("sys.argv", ["train_dqn", "--output", str(custom)]):
+                main()
+            self.assertEqual(train.call_args.kwargs["output"], custom)
+            with patch("sys.argv", ["train_dqn"]):
+                main()
+            self.assertEqual(train.call_args.kwargs["output"].parent, folder)
 
     def test_output_paths(self):
         from argparse import ArgumentTypeError

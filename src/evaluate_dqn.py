@@ -88,7 +88,7 @@ def seed_number(value):
 
 
 def output_path(value):
-    """DQN 的命令行训练和评估输出统一保存在 src 内。"""
+    """评估报告仍保存在 src 内，模型单独存放在项目根目录的 checkpoints 下。"""
     path = Path(value).resolve()
     if not path.is_relative_to(SRC_DIR):
         raise argparse.ArgumentTypeError("请指定 src/ 下的输出路径")

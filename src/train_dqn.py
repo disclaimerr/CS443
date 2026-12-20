@@ -1,13 +1,14 @@
 """单独训练 Task B Double DQN。运行 python -m src.train_dqn --task B。"""
 import argparse
 from copy import deepcopy
+from pathlib import Path
 import random
 
 import numpy as np
 import torch
 
 from src.dqn_agent import CHECKPOINTS, DQNAgent
-from src.evaluate_dqn import output_path, playgame, seed_number, summarize
+from src.evaluate_dqn import playgame, seed_number, summarize
 
 
 def train_B(*, seed, episodes, search_width, learning_rate, validate_every,
@@ -71,7 +72,7 @@ def main():
     mode.add_argument("--no-search", dest="search_width", action="store_const", const=0)
     mode.add_argument("--search-width", type=int, help="默认保留 5 个落点，0 关闭搜索")
     parser.set_defaults(search_width=5)
-    parser.add_argument("--output", type=output_path, help="例如 src/checkpoints/my_b_dqn.pt")
+    parser.add_argument("--output", type=Path, help="例如 checkpoints/my_b_dqn.pt")
     args = parser.parse_args()
 
     if args.episodes < 1 or args.validate_every < 1:
@@ -93,6 +94,10 @@ def main():
         while args.output.exists():
             args.output = CHECKPOINTS / f"{name}_{suffix}.pt"
             suffix += 1
+    else:
+        args.output = args.output.resolve()
+        if not args.output.is_relative_to(CHECKPOINTS):
+            parser.error("请指定项目根目录 checkpoints/ 下的模型路径")
     if args.output.suffix.lower() != ".pt" or args.output.exists():
         parser.error("为避免覆盖已有权重，请使用新的 .pt 文件路径")
     train_B(seed=args.seed, episodes=args.episodes, search_width=args.search_width,

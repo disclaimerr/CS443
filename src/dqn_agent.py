@@ -14,7 +14,7 @@ from src.dqn_search import PlacementSearch
 
 
 SRC_DIR = Path(__file__).resolve().parent
-CHECKPOINTS = SRC_DIR / "checkpoints"
+CHECKPOINTS = SRC_DIR.parent / "checkpoints"
 SEARCH_MODEL = CHECKPOINTS / "task_b_dqn.pt"
 BASE_MODEL = CHECKPOINTS / "task_b_dqn_base.pt"
 INPUT_FORMAT = {
