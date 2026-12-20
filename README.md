@@ -39,10 +39,10 @@ To watch Task B PPO play, run `python run.py --task B --seed 42 --render`.
 | Model | Command | Default training and output |
 | --- | --- | --- |
 | A · Double DQN | `python -m src.train --task A` | 15,000 games without search. Saves `task_a.pt`. |
-| B · PPO | `python -m src.train --task B` | Saves `task_b.pt` after 6,080 games without search, then `task_b_expected.pt` after 160 more with search. |
+| B · PPO | `python -m src.train --task B` | Trains for 6,080 games without search and 160 more with search, then saves `task_b.pt`. |
 | B · Double DQN | `python -m src.train_dqn --task B` | 200 games, validation every 20 games. Saves the best model to a new file. |
 
-- **PPO** resumes from an available checkpoint for the same seed. Use `--no-search` to skip the second stage. Play and evaluation always load `task_b.pt`. To test a newly trained second-stage model, back up that file and replace it with `task_b_expected.pt`.
+- **PPO** keeps separate `resume_b_*.pt` checkpoints for each stage. Reuse the same seed to resume. With `--no-search`, training ends after 6,080 games. Both modes save the final weights to `checkpoints/task_b.pt`, which play and evaluation load directly.
 - **Task B Double DQN** searches the top 5 placements by default. Use `--no-search` to disable search. `--output` requires a new `.pt` file under `checkpoints/`. Add `--fast` to accelerate training with Numba, included in `requirements.txt`. See `python -m src.train_dqn --help` for all options.
 
 The original `search_control` run added `--fast` to the command below. After 1,000 games, the best validation result came from episode 300. Those weights are in `task_b_dqn.pt`.

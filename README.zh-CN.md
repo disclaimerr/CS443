@@ -39,10 +39,10 @@ python -m pip install -r requirements.txt
 | 模型 | 训练命令 | 默认训练与输出 |
 | --- | --- | --- |
 | A · Double DQN | `python -m src.train --task A` | 15,000 局，不使用搜索，写入 `task_a.pt` |
-| B · PPO | `python -m src.train --task B` | 基础训练 6,080 局保存 `task_b.pt`，再搜索训练 160 局保存 `task_b_expected.pt` |
+| B · PPO | `python -m src.train --task B` | 基础训练 6,080 局，再搜索训练 160 局，最后保存 `task_b.pt` |
 | B · Double DQN | `python -m src.train_dqn --task B` | 200 局，每 20 局验证，最佳权重另存为新文件 |
 
-- **PPO** 用相同种子可从断点续训。`--no-search` 只训练基础阶段。运行和评估固定读取 `task_b.pt`。如需使用搜索训练结果，先备份该文件，再用 `task_b_expected.pt` 替换它。
+- **PPO** 两个阶段分别保存 `resume_b_*.pt` 断点，使用相同种子可续训。加 `--no-search` 时只训练基础阶段的 6,080 局。两种模式都将最终权重保存到 `checkpoints/task_b.pt`，运行和评估时直接读取该文件。
 - **B 的 Double DQN** 默认搜索宽度为 5，`--no-search` 关闭搜索。`--output` 只接受 `checkpoints/` 下的新 `.pt` 文件。加 `--fast` 可用 Numba 加速训练，`requirements.txt` 已包含该依赖。更多参数见 `python -m src.train_dqn --help`。
 
 `search_control` 实验在下方命令的基础上加了 `--fast`。训练 1,000 局后，第 300 局的验证结果最好，随附的 `task_b_dqn.pt` 保存了这份权重。

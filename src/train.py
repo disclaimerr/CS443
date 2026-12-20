@@ -215,11 +215,29 @@ def play_B(i, robot, seed, use_search=True):
     )
 
     return episode, info["score"], info["end_reason"]
+
+
 def train_B(seed=62001, use_search=True):
+    folder=Path(__file__).resolve().parent.parent / "checkpoints"
+
+    # 基础阶段只保存续训断点，搜索阶段直接从这个断点开始。
+    episodes=6080
+    base=folder / f"resume_b_{seed}.pt"
+    robot=train_b_stage(seed, episodes, base)
+
     if use_search:
-        lunhui=160
-    else:
-        lunhui=6080
+        seed+=episodes
+        episodes=160
+        resume=folder / f"resume_b_search_{seed}.pt"
+        robot=train_b_stage(seed, episodes, resume, base_checkpoint=base)
+
+    # 两种训练方式都只在最后保存一份供运行和评估使用的模型。
+    robot.save(folder / "task_b.pt", episodes=episodes, seed=seed)
+    print("Model saved to checkpoints/task_b.pt", flush=True)
+
+
+def train_b_stage(seed, lunhui, resume, base_checkpoint=None):
+    use_search=base_checkpoint is not None
     batch=16           # 每批收集的游戏局数
     epochs=8         # 每批数据重复训练次数
     batch_size=128    # 每次梯度更新使用的数据量
@@ -239,26 +257,16 @@ def train_B(seed=62001, use_search=True):
 
     optimizer=learner.make_optimizer()
 
-    folder=Path(__file__).resolve().parent.parent / "checkpoints"
-
-    if use_search:
-
-        resume=folder / f"resume_b_expected_{seed}.pt"
-
-        model=folder / "task_b_expected.pt"
-
-    else:
-
-        resume=folder / f"resume_b_{seed}.pt"
-
-        model=folder / "task_b.pt"
-
     start=0
 
-    # 如果存在之前的训练记录，就继续训练
-    if resume.exists():
+    # 兼容旧版搜索断点，新断点统一写入 resume_b_search 文件。
+    checkpoint=resume
+    if use_search and not checkpoint.exists():
+        checkpoint=resume.with_name(f"resume_b_expected_{seed}.pt")
 
-        state=torch.load(resume, map_location="cpu", weights_only=True)
+    if checkpoint.exists():
+
+        state=torch.load(checkpoint, map_location="cpu", weights_only=True)
 
         info=state["metadata"]
 
@@ -275,13 +283,13 @@ def train_B(seed=62001, use_search=True):
         print(f"Resumed from checkpoint after {start} episodes.")
     elif use_search:
 
-        robot=PPOAgent.load(folder / "task_b.pt")
+        robot=PPOAgent.load(base_checkpoint)
 
         learner.load_state_dict(robot.state_dict())
 
     if start>=lunhui:
         print(f"Training target reached ({start} episodes).")
-        return
+        return robot
 
     progress = None
     if use_search:
@@ -355,9 +363,9 @@ def train_B(seed=62001, use_search=True):
                     optimizer=optimizer.state_dict(),
                     rng=torch.get_rng_state()
                 )
-                robot.save(model, episodes=end, seed=seed)
                 print("Checkpoint saved.", flush=True)
 
+    return robot
 
 
 if __name__ == "__main__":
@@ -394,12 +402,7 @@ if __name__ == "__main__":
         if seed==None:
             seed=62001
 
-        # 第一阶段，普通 PPO 训练
-        train_B(seed, use_search=False)
-
-        # 第二阶段，从普通 PPO 的权重开始搜索训练
-        if use_search:
-            train_B(seed+6080, use_search=True)
+        train_B(seed, use_search=use_search)
 
     else:
         print("请输入正确的任务名称")
