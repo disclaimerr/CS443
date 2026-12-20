@@ -62,7 +62,7 @@ DQN 从随机初始化学习落块后的未来回报。训练时，探索动作�
     python -B -m src.evaluate_dqn --task B --no-search --seeds (20001..20030)
     python -B -m src.evaluate_dqn --task B --checkpoint checkpoints/task_b_dqn_base.pt --search --seeds (20001..20030)
 
-在本地 30 局测试中，默认方案的官方得分为 2133.20 ± 428.22，爆顶 3/30。
+原有两个模型各训练 200 局。在本地 30 局测试中，默认方案的官方得分为 2133.20 ± 428.22，爆顶 3/30。
 固定这份模型、只关闭推理搜索后，得分为 947.60 ± 372.05，爆顶 29/30。
 单步训练后开启推理搜索得到 2162.00 ± 204.77，爆顶 0/30。
 
@@ -70,6 +70,14 @@ DQN 从随机初始化学习落块后的未来回报。训练时，探索动作�
 评估会报告全部对局的官方分均值、样本标准差和爆顶率。四组逐局记录位于 src/results。
 要导出新结果，可追加 --json src/results/my_test.json。请使用新的文件名。
 本版 DQN 使用格式版本 2，旧版 DQN 权重与本版不兼容。
+
+另有六组各训练 1000 局的模型，保存在 checkpoints/validation_1000 下，默认模型保持不变。
+开启推理搜索后，base_control 在 60 局本地测试中均分 2456.00，爆顶 0/60。
+search_control 在训练中也使用搜索，均分 2639.40，爆顶 11/60。
+
+
+    python -B run.py --task B --seed 42 --checkpoint checkpoints/validation_1000/base_control.pt --search
+    python -B run.py --task B --seed 42 --checkpoint checkpoints/validation_1000/search_control.pt --search
 
 5. 团队其他方案
 ---------------
