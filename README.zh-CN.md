@@ -117,3 +117,4 @@ python -m src.train_dqn --task B --episodes 1000 --epsilon-decay 150 --search-wi
 - Task B 中
 PPO 部分的各种features的计算, train的多线程, PPO agents,search的框架 借助AI辅助完成,但并未完全复制AI
     lookahead 代码负责加速计算下一个可能的块的可能位置和结果, 给的代码中已有接口,但是速度过慢,这个完全由ai生成.
+- Task B 的 Double DQN 使用 Codex 辅助实现和测试落点搜索，并核对训练结果和 README 中的运行命令。
