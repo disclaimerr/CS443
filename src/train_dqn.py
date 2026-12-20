@@ -12,21 +12,34 @@ from src.evaluate_dqn import playgame, seed_number, summarize
 
 
 def train_B(*, seed, episodes, search_width, learning_rate, validate_every,
-            validation_seeds, output):
+            validation_seeds, output, batch_size=64, replay_capacity=10_000,
+            target_update_interval=200, epsilon_decay=None, fast=False, save_every=None):
     torch.set_num_threads(1)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    player = DQNAgent(search_width=search_width, learning_rate=learning_rate)
-    print(f"Task B Double DQN | search_width={search_width} learning_rate={learning_rate}")
+    agent_class, env_factory = DQNAgent, None
+    if fast:
+        from src.dqn_training_fast import FastAgent, TrainingEnv
+        agent_class, env_factory = FastAgent, TrainingEnv
+    player = agent_class(search_width=search_width, learning_rate=learning_rate,
+                         batch_size=batch_size, replay_capacity=replay_capacity,
+                         target_update_interval=target_update_interval)
+    decay = epsilon_decay if epsilon_decay is not None else 0.75 * episodes
+    config = dict(seed=seed, episodes=episodes, search_width=search_width,
+                  learning_rate=learning_rate, batch_size=batch_size,
+                  replay_capacity=replay_capacity, target_update_interval=target_update_interval,
+                  epsilon_decay=decay, validate_every=validate_every,
+                  validation_seeds=validation_seeds, fast=fast)
+    print(f"Task B Double DQN | {config}", flush=True)
 
     best_rank = None
     history = []
     for index in range(episodes):
         episode = index + 1
-        player.epsilon = max(0.01, 0.15 * (1 - index / (0.75 * episodes)))
+        player.epsilon = max(0.01, 0.15 * (1 - index / decay))
         game_seed = seed + 91 * index
-        result = playgame(game_seed, player, training=True)
+        result = playgame(game_seed, player, training=True, env_factory=env_factory)
         print(f"episode={episode} seed={game_seed} score={result['score']} "
               f"pieces={result['pieces']} end={result['end_reason']} "
               f"epsilon={player.epsilon:.4f} updates={player.learning_steps}", flush=True)
@@ -35,7 +48,7 @@ def train_B(*, seed, episodes, search_width, learning_rate, validate_every,
             continue
         # 固定验证种子，关闭探索。优先减少爆顶，其次提高平均官方得分。
         player.online_net.eval()
-        stats = summarize([playgame(s, player) for s in validation_seeds])
+        stats = summarize([playgame(s, player, env_factory=env_factory) for s in validation_seeds])
         player.online_net.train()
         history.append({"episode": episode, "updates": player.learning_steps, **stats})
         rank = (-stats["top_outs"], stats["mean_score"])
@@ -43,12 +56,13 @@ def train_B(*, seed, episodes, search_width, learning_rate, validate_every,
         if improved:
             best_rank = rank
             best = deepcopy(player.online_net.state_dict())
-            metadata = {
-                "seed": seed, "episodes": episodes, "selected_episode": episode,
-                "updates": player.learning_steps, "validation_seeds": validation_seeds,
-                "validate_every": validate_every, "search_width": search_width,
-                "learning_rate": learning_rate, "validation": stats,
-            }
+            metadata = dict(config, selected_episode=episode, updates=player.learning_steps,
+                            validation=stats)
+        if save_every and episode < episodes and episode % save_every == 0:
+            # 保存截至该轮验证选出的模型，不改变正在训练的在线网络。
+            player.save(output.parent / output.stem / f"best_to_{episode}.pt",
+                        training=dict(metadata, episodes=episode, history=history),
+                        model_state=best)
         print(f"validation mean={stats['mean_score']:.2f} "
               f"top_out={stats['top_out_rate']:.1%} improved={improved}", flush=True)
 
@@ -64,6 +78,12 @@ def main():
     parser.add_argument("--seed", type=seed_number, default=1145)
     parser.add_argument("--episodes", type=int, default=200)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--replay-capacity", type=int, default=10_000)
+    parser.add_argument("--target-update-interval", type=int, default=200)
+    parser.add_argument("--epsilon-decay", type=int, help="探索率线性衰减周期，默认总局数的 75%%")
+    parser.add_argument("--fast", action="store_true", help="可选的训练加速，需安装 Numba")
+    parser.add_argument("--save-every", type=int, help="每隔指定局数另存截至该轮的最佳模型")
     parser.add_argument("--validate-every", type=int, default=20)
     parser.add_argument("--validation-seeds", nargs="+", type=seed_number,
                         default=list(range(10001, 10013)))
@@ -77,6 +97,12 @@ def main():
 
     if args.episodes < 1 or args.validate_every < 1:
         parser.error("训练局数和验证间隔必须为正")
+    if args.save_every is not None and (args.save_every < 1 or args.save_every % args.validate_every):
+        parser.error("保存间隔须为验证间隔的正整数倍")
+    if not 1 <= args.batch_size <= args.replay_capacity:
+        parser.error("批量必须为正且不能超过经验池容量")
+    if args.target_update_interval < 1 or (args.epsilon_decay is not None and args.epsilon_decay < 1):
+        parser.error("目标网络更新间隔和探索率衰减周期必须为正")
     if not 0 <= args.search_width <= 48:
         parser.error("搜索宽度范围为 0 至 48")
     if not 0 < args.learning_rate < float("inf"):
@@ -102,7 +128,10 @@ def main():
         parser.error("为避免覆盖已有权重，请使用新的 .pt 文件路径")
     train_B(seed=args.seed, episodes=args.episodes, search_width=args.search_width,
             learning_rate=args.learning_rate, validate_every=args.validate_every,
-            validation_seeds=args.validation_seeds, output=args.output)
+            validation_seeds=args.validation_seeds, output=args.output,
+            batch_size=args.batch_size, replay_capacity=args.replay_capacity,
+            target_update_interval=args.target_update_interval,
+            epsilon_decay=args.epsilon_decay, fast=args.fast, save_every=args.save_every)
 
 
 if __name__ == "__main__":

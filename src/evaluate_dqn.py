@@ -13,9 +13,9 @@ from src.features import PieceBag, readinfo
 from tetris_gymnasium.course import make_env
 
 
-def playgame(seed, player, *, training=False, viewer_class=None):
+def playgame(seed, player, *, training=False, viewer_class=None, env_factory=None):
     """训练、评估和回放共用。每次只向真实环境提交一个合法动作。"""
-    env = make_env("B", action_mode="placements")
+    env = make_env("B", action_mode="placements") if env_factory is None else env_factory()
     bag = PieceBag()
     viewer = None
 

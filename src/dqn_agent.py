@@ -44,10 +44,13 @@ class DQNNet(nn.Module):
 
 
 class DQNAgent(Agent):
+    encode = staticmethod(board_features)
+    search_class = PlacementSearch
+
     def __init__(self, *, search_width=5, hidden_size=64, learning_rate=1e-3,
                  gamma=0.98, epsilon=0.1, batch_size=64, replay_capacity=10_000,
                  target_update_interval=200, device="cpu"):
-        self.search = PlacementSearch(search_width) if search_width else None
+        self.search = self.search_class(search_width) if search_width else None
         self.input_format = INPUT_FORMAT
         self.hidden_size = hidden_size
         self.device = torch.device(device)
@@ -65,7 +68,7 @@ class DQNAgent(Agent):
         """回放保留全部合法动作。原始棋盘和袋记录只在当前决策时使用。"""
         features = np.zeros((len(mask), len(COLUMNS)), dtype=np.float32)
         valid = self._valid_mask(mask)
-        features[valid] = board_features(boards[valid], candidates[valid, 0])
+        features[valid] = self.encode(boards[valid], candidates[valid, 0])
         return features, mask, (boards, seen), remaining
 
     @staticmethod
@@ -96,12 +99,12 @@ class DQNAgent(Agent):
             return int(valid[q[valid].argmax()])
 
         def next_q(landed, lines):
-            return self.q_values(board_features(landed, lines), (left - 1) / LIMIT)
+            return self.q_values(self.encode(landed, lines), (left - 1) / LIMIT)
 
         boards, history = context
         return self.search.choose(valid, q, features[:, 0], boards, history, self.gamma, next_q)
 
-    def save(self, path, *, training=None):
+    def save(self, path, *, training=None, model_state=None):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("xb") as file:
@@ -109,7 +112,8 @@ class DQNAgent(Agent):
                 "algorithm": "DoubleDQN", "task": "B", "version": 2,
                 "hidden_size": self.hidden_size, "input_format": self.input_format,
                 "search_width": self.search.width if self.search else 0, "gamma": self.gamma,
-                "model_state_dict": self.online_net.state_dict(), "training": training,
+                "model_state_dict": self.online_net.state_dict() if model_state is None else model_state,
+                "training": training,
             }, file)
 
     @classmethod

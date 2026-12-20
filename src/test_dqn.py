@@ -234,6 +234,35 @@ class TaskBDQNTests(unittest.TestCase):
                 main()
             self.assertEqual(train.call_args.kwargs["output"].parent, folder)
 
+    def test_training_options_and_best_snapshot(self):
+        from src.train_dqn import main
+
+        def episode(seed, player, **options):
+            self.assertEqual((player.batch_size, player.replay.maxlen), (128, 50000))
+            self.assertEqual(player.target_update_interval, 500)
+            self.assertEqual(player.optimizer.param_groups[0]["lr"], 0.0003)
+            if options.get("training"):
+                index = (seed - 1145) // 91
+                self.assertAlmostEqual(player.epsilon, 0.15 * (1 - index / 150))
+                with torch.no_grad():
+                    player.online_net.future[-1].bias.fill_(index)
+                return dict(score=0, pieces=1, end_reason="top_out")
+            return dict(score=12, pieces=300, end_reason="piece_limit")
+
+        with TemporaryDirectory(dir=SEARCH_MODEL.parent) as tmp:
+            output = Path(tmp) / "trial.pt"
+            flags = ["train_dqn", "--episodes", "4", "--validate-every", "1", "--save-every", "2",
+                     "--batch-size", "128", "--replay-capacity", "50000", "--target-update-interval",
+                     "500", "--learning-rate", "0.0003", "--epsilon-decay", "150", "--output", str(output)]
+            with patch("sys.argv", flags), patch("src.train_dqn.playgame", side_effect=episode), \
+                    patch("builtins.print"):
+                main()
+            for path, rounds in [(output, 4), (output.with_suffix("") / "best_to_2.pt", 2)]:
+                saved = torch.load(path, map_location="cpu", weights_only=True)
+                self.assertEqual(saved["training"]["selected_episode"], 1)
+                self.assertEqual(len(saved["training"]["history"]), rounds)
+                self.assertEqual(DQNAgent.load(path).online_net.future[-1].bias.item(), 0.0)
+
     def test_output_paths(self):
         from argparse import ArgumentTypeError
         src = Path(__file__).resolve().parent
