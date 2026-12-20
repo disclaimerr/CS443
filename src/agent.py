@@ -93,7 +93,7 @@ class Agent:
     # 将 b 转为布尔掩码，b[i] 等于 1 表示候选 i 可用。
     @staticmethod
     def _valid_mask(b):
-        return b == 1
+        return np.asarray(b) == 1
 
     @torch.no_grad()
     def select_action(self, a, b, c, d, explore=False):

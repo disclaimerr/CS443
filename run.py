@@ -62,7 +62,7 @@ def play_team(args):
     else:
         player = PPOAgent.load(models / "task_b.pt")
         bag = PieceBag()
-        rng = np.random.default_rng([args.seed, 42021])
+        rng = np.random.default_rng(42021)
 
     env = make_env(args.task, action_mode="placements")
     window = None

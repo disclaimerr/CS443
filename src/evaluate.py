@@ -29,7 +29,7 @@ def playgame(seed, player, task="A", use_search=True):
 
     if task=="B":
         bag=PieceBag()
-        rng=np.random.default_rng([seed, 42021])
+        rng=np.random.default_rng(42021)
 
     while True:
 
