@@ -45,23 +45,23 @@ DQN 从随机初始化学习落块后的未来回报。训练时，探索动作�
 网络、训练目标、对照实验和演示要点见 src/TASK_B_DQN.md。
 
 重新训练为可选操作。两组默认都训练 200 局，每 20 局在同一批 12 个种子上验证。
-输出只接受 src 下的新文件。省略 --output 时自动生成文件名。
+模型统一保存在项目根目录的 checkpoints 下。--output 只接受该目录下的新文件，省略时自动生成文件名。
 
-    python -B -m src.train_dqn --task B --search-width 5 --output src/checkpoints/my_search.pt
-    python -B -m src.train_dqn --task B --no-search --output src/checkpoints/my_base.pt
-    python -B run.py --task B --seed 42 --checkpoint src/checkpoints/my_search.pt
+    python -B -m src.train_dqn --task B --search-width 5 --output checkpoints/my_search.pt
+    python -B -m src.train_dqn --task B --no-search --output checkpoints/my_base.pt
+    python -B run.py --task B --seed 42 --checkpoint checkpoints/my_search.pt
 
 4. 评估和对照
 -------------
 
-默认加载 src/checkpoints/task_b_dqn.pt，同时开启推理搜索。
-单独传入 --no-search 会加载独立训练的 src/checkpoints/task_b_dqn_base.pt。
+默认加载 checkpoints/task_b_dqn.pt，同时开启推理搜索。
+单独传入 --no-search 会加载独立训练的 checkpoints/task_b_dqn_base.pt。
 要固定网络、单独开关推理搜索，必须同时传入 --checkpoint。以下命令使用相同的测试种子。
 
     python -B -m src.evaluate_dqn --task B --seeds (20001..20030)
-    python -B -m src.evaluate_dqn --task B --checkpoint src/checkpoints/task_b_dqn.pt --no-search --seeds (20001..20030)
+    python -B -m src.evaluate_dqn --task B --checkpoint checkpoints/task_b_dqn.pt --no-search --seeds (20001..20030)
     python -B -m src.evaluate_dqn --task B --no-search --seeds (20001..20030)
-    python -B -m src.evaluate_dqn --task B --checkpoint src/checkpoints/task_b_dqn_base.pt --search --seeds (20001..20030)
+    python -B -m src.evaluate_dqn --task B --checkpoint checkpoints/task_b_dqn_base.pt --search --seeds (20001..20030)
 
 在本地 30 局测试中，默认方案的官方得分为 2133.20 ± 428.22，爆顶 3/30。
 固定这份模型、只关闭推理搜索后，得分为 947.60 ± 372.05，爆顶 29/30。
