@@ -42,7 +42,6 @@ run.py 每次运行一局，最后打印课程环境的官方分数。已附上�
 DQN 从随机初始化学习落块后的未来回报。训练时，探索动作从所有合法落点中随机选择。
 开启搜索后，利用阶段先按网络 Q 值保留前 5 个合法落点，再分别考虑本袋尚未出现的每种方块。
 每种方块取最佳应对的 Q 值，按种类等概率平均。真实环境只执行当前一步。
-网络、训练目标、对照实验和演示要点见 src/TASK_B_DQN.md。
 
 重新训练为可选操作。两组默认都训练 200 局，每 20 局在同一批 12 个种子上验证。
 模型统一保存在项目根目录的 checkpoints 下。--output 只接受该目录下的新文件，省略时自动生成文件名。
@@ -65,7 +64,7 @@ DQN 从随机初始化学习落块后的未来回报。训练时，探索动作�
 
 在本地 30 局测试中，默认方案的官方得分为 2133.20 ± 428.22，爆顶 3/30。
 固定这份模型、只关闭推理搜索后，得分为 947.60 ± 372.05，爆顶 29/30。
-单步训练后开启推理搜索得到 2162.00 ± 204.77，爆顶 0/30。完整对照和限制见 src/TASK_B_DQN.md。
+单步训练后开启推理搜索得到 2162.00 ± 204.77，爆顶 0/30。
 
 验证集使用 --seeds (10001..10012)。单局使用 --seed 42。
 评估会报告全部对局的官方分均值、样本标准差和爆顶率。四组逐局记录位于 src/results。
@@ -87,8 +86,7 @@ PPO 开启搜索时如果存在 checkpoints/task_b_expected.pt，会优先加载
 6. AI 使用说明
 --------------
 
-For Task A, Wang Changjin used AI to help understand the project documentation, obtain suggestions for improving the search algorithm, and revise parts of the code.
-
+In TaskA, Wang Changjin used AI to help him read the files and revise some codes in the src/search.py
 For Task B, Li Binghe used AI to help accomplish searching.
 
 
