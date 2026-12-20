@@ -1,132 +1,94 @@
 CS443 · Tetris RL
 =================
 
-Task A 和 Task B 共用根目录的 run.py，随项目提供已训练的权重，可以直接运行。
-所有命令均在包含 run.py、src 和 requirements.txt 的团队项目根目录执行，示例使用 Windows PowerShell。
-
-1. 快速运行
+1. 运行一局
 -----------
 
-已配置好课程环境时，运行下面的命令即可使用 Task B 的默认方案（带搜索的 Double DQN）。
-首次运行或遇到 No module named 'tetris_gymnasium' 时，请先按第 2 节配置环境。
+所有命令都在 CS443-main 下执行。Task B 默认加载训练时使用搜索的 Double DQN。
+run.py 每次运行一局，最后打印课程环境的官方分数。已附上模型，可直接推理。
 
     python -B run.py --task B --seed 42
+    python -B run.py --task B --seed 42 --render
 
-程序结束时打印本局官方得分。本地使用随附权重和种子 42 得到 2748 分。
-加上 --render 可观看对局。DQN 回放时按 P 暂停或继续，按 Esc 隐藏窗口，模型会在后台跑完本局。
+如果项目位于 Tetris_RL\CS443-main，且上级有课程包和已装好依赖的 .venv313，
+可以直接运行下面的 PowerShell 命令。其余命令也可以用同一解释器。
 
-    python -B run.py --task B --algo dqn --seed 42 --render
+    ..\.venv313\Scripts\python.exe -B run.py --task B --seed 42
 
-其他方案可用同一个入口运行。
+省略 --task 时默认运行 Task A。Task A 和 Task B PPO 沿用团队原方案。
 
-    # Task B 单步 Double DQN
-    python -B run.py --task B --no-search --seed 42
-
-    # Task B PPO
-    python -B run.py --task B --algo ppo --seed 42
-
-    # Task A
     python -B run.py --task A --seed 42
+    python -B run.py --task B --algo ppo --seed 42
+    python -B run.py --task B --algo dqn --no-search --seed 42
 
-省略 --task 时默认运行 Task A。各方案默认开启搜索，均可用 --no-search 关闭。
-Task B 的两个 DQN 模式分别加载独立训练的权重，切换模式也会切换模型。
+省略 --render 时不会打开窗口。DQN 回放时按 P 暂停或继续，按 Esc 隐藏窗口并在后台跑完本局。
 
 2. 首次配置环境
 ---------------
 
-建议使用 64 位 Python 3.13。团队压缩包未包含课程包 tetris_gymnasium。
-请将示例路径换成老师提供的 Tetris_RL 目录，其中应有 pyproject.toml 和 tetris_gymnasium。
-已有虚拟环境时，激活后可跳过前两行。需要 CUDA 版 PyTorch 时，先参考 requirements.txt 顶部的安装说明。
+建议使用 64 位 Python 3.13。独立解压项目时，需要另外安装老师提供的课程包。
+请将示例路径换成含有 pyproject.toml 和 tetris_gymnasium 的课程目录。
+已有虚拟环境时可跳过前两行。使用 CUDA 版 PyTorch 时请参考 requirements.txt 顶部的说明。
 
     py -3.13 -m venv ..\.venv-cs443
     ..\.venv-cs443\Scripts\Activate.ps1
     python -m pip install -e "D:\课程目录\Tetris_RL"
     python -m pip install -r requirements.txt
-    python -B -c "import torch, numpy, gymnasium, pygame, cv2; from tetris_gymnasium.course import make_env; from src.dqn_agent import DQNAgent; print('Environment OK')"
+    python -B -m unittest src.test_dqn -v
 
-如果项目位于 Tetris_RL\CS443-main，且上级目录已有装好依赖的 .venv313 和课程包，
-也可以在 CS443-main 下直接执行以下两行。第一行让当前 PowerShell 会话找到上级目录里的课程包。
+3. Task B 的训练和搜索
+----------------------
 
-    $env:PYTHONPATH = (Resolve-Path -LiteralPath ..).Path
-    ..\.venv313\Scripts\python.exe -B run.py --task B --seed 42
+DQN 从随机初始化学习落块后的未来回报。训练时，探索动作从所有合法落点中随机选择。
+开启搜索后，利用阶段先按网络 Q 值保留前 5 个合法落点，再分别考虑本袋尚未出现的每种方块。
+每种方块取最佳应对的 Q 值，按种类等概率平均。真实环境只执行当前一步。
+网络、训练目标、对照实验和演示要点见 src/TASK_B_DQN.md。
 
-采用这种方式时，其他命令中的 python 也要换成 ..\.venv313\Scripts\python.exe。
+重新训练为可选操作。两组默认都训练 200 局，每 20 局在同一批 12 个种子上验证。
+输出只接受 src 下的新文件。省略 --output 时自动生成文件名。
 
-3. 模型评估
------------
+    python -B -m src.train_dqn --task B --search-width 5 --output src/checkpoints/my_search.pt
+    python -B -m src.train_dqn --task B --no-search --output src/checkpoints/my_base.pt
+    python -B run.py --task B --seed 42 --checkpoint src/checkpoints/my_search.pt
 
-Task B DQN 使用 src.evaluate_dqn。先用验证集选择模型，再用独立测试集报告表现。
-以下两条命令分别复现验证和测试。PowerShell 会将括号中的范围展开为多个种子。
+4. 评估和对照
+-------------
 
-    python -B -m src.evaluate_dqn --task B --seeds (10001..10012)
+默认加载 src/checkpoints/task_b_dqn.pt，同时开启推理搜索。
+单独传入 --no-search 会加载独立训练的 src/checkpoints/task_b_dqn_base.pt。
+要固定网络、单独开关推理搜索，必须同时传入 --checkpoint。以下命令使用相同的测试种子。
+
     python -B -m src.evaluate_dqn --task B --seeds (20001..20030)
+    python -B -m src.evaluate_dqn --task B --checkpoint src/checkpoints/task_b_dqn.pt --no-search --seeds (20001..20030)
+    python -B -m src.evaluate_dqn --task B --no-search --seeds (20001..20030)
+    python -B -m src.evaluate_dqn --task B --checkpoint src/checkpoints/task_b_dqn_base.pt --search --seeds (20001..20030)
 
-随附搜索版 DQN 的本地结果
+在本地 30 局测试中，默认方案的官方得分为 2133.20 ± 428.22，爆顶 3/30。
+固定这份模型、只关闭推理搜索后，得分为 947.60 ± 372.05，爆顶 29/30。
+单步训练后开启推理搜索得到 2162.00 ± 204.77，爆顶 0/30。完整对照和限制见 src/TASK_B_DQN.md。
 
-    数据集     种子范围       局数    平均官方得分    样本标准差    爆顶局数
-    验证集     10001–10012     12       2628.00         77.60        0
-    测试集     20001–20030     30       2571.60        191.59        0
+验证集使用 --seeds (10001..10012)。单局使用 --seed 42。
+评估会报告全部对局的官方分均值、样本标准差和爆顶率。四组逐局记录位于 src/results。
+要导出新结果，可追加 --json src/results/my_test.json。请使用新的文件名。
+本版 DQN 使用格式版本 2，旧版 DQN 权重与本版不兼容。
 
-得分取自环境的 info["score"]，统计包含所有对局。两组共 42 局均放满 300 块。
-本地复测用的是 Python 3.13.5 和 PyTorch 2.15.0 CPU，与 requirements.txt 的版本有差异。
-完整复测环境、搜索过程和网络更新步骤见 src/TASK_B_DQN.md。不同依赖版本可能影响结果。
+5. 团队其他方案
+---------------
 
-单局评估用 --seed 42，省略种子参数时 DQN 默认评估 1 至 5。要保存逐局数据，
-可在评估命令末尾加 --json src/results/dqn_test.json。每次导出请使用新的文件名。
-
-Task A 和 Task B PPO 使用 src.evaluate。注意该模块的 --task B 运行 PPO。
-省略 --seed 时，该模块会评估种子 1 至 199。
+Task A 使用 checkpoints/task_a.pt，Task B PPO 使用 checkpoints/task_b.pt。
+PPO 开启搜索时如果存在 checkpoints/task_b_expected.pt，会优先加载该文件。
+下列 src.evaluate 和 src.train 命令中的 B 对应 PPO。训练前请备份根目录的 checkpoints。
 
     python -B -m src.evaluate --task A --seed 42
     python -B -m src.evaluate --task B --seed 42
-
-4. 重新训练（可选）
--------------------
-
-Task B DQN 在训练和推理时采用相同的搜索流程。默认保留最多 5 个合法落点，
-根据当前袋中已出现的方块，估计各种可能的下一块能带来的收益。Task B 没有下一块预览。
-搜索版默认训练 40 局，每 10 局验证一次。优先选择爆顶次数少的模型，次数相同时选择平均分高的模型。
-
-    python -B -m src.train_dqn --task B --episodes 40 --search-width 5 --output src/checkpoints/my_b_dqn.pt
-    python -B run.py --task B --seed 42 --checkpoint src/checkpoints/my_b_dqn.pt
-    python -B -m src.evaluate_dqn --task B --checkpoint src/checkpoints/my_b_dqn.pt --seeds (20001..20030)
-
-训练单步 DQN 可用 python -B -m src.train_dqn --task B --no-search，默认训练 80 局。
-DQN 的 --output 和 --json 仅接受 src 下的新文件路径。省略 --output 时自动生成新的权重文件名。
---checkpoint 仅用于 Task B DQN，自动读取权重中的搜索配置，不能与 --search 或 --no-search 同用。
-
-Task A 和 Task B PPO 使用团队的 src.train。运行前请备份根目录的 checkpoints，训练会写入该目录。
-
     python -B -m src.train --task A
     python -B -m src.train --task B
-
-5. 文件位置与团队合并
----------------------
-
-    run.py                               统一运行入口
-    checkpoints/task_a.pt                Task A 权重
-    checkpoints/task_b.pt                Task B PPO 权重
-    src/                                 团队代码、训练与评估模块
-    src/checkpoints/task_b_dqn.pt        Task B 搜索版 DQN 权重
-    src/checkpoints/task_b_dqn_base.pt   Task B 单步 DQN 权重
-    src/TASK_B_DQN.md                    DQN 实现与实验说明
-
-PPO 开启搜索时优先使用 checkpoints/task_b_expected.pt。若该文件不存在，则使用 task_b.pt 进行搜索。
-
-使用完整项目包时，解压后即可按第 1、2 节运行。已合并新版 run.py 和 DQN 文件的团队只需更新 readme.txt。
-首次手动合并到原团队目录时，按以下顺序操作。
-
-    1. 更新团队项目根目录的 run.py 和 readme.txt，保留根目录的 checkpoints。
-    2. 将 TaskB_DQN_into_src.zip 中的 10 个文件按原有层级直接合并到现有 src 目录。
-       保留团队原有文件。确认 src/dqn_agent.py 和 src/checkpoints/task_b_dqn.pt 存在，避免多套一层 src。
-    3. 在团队根目录运行测试，再按第 1 节运行一局 Task B。
-
-    python -B -m unittest src.test_dqn -v
 
 6. AI 使用说明
 --------------
 
-In TaskA, Wang Changjin used AI to help him read the files and revise some codes in the src/search.py
+For Task A, Wang Changjin used AI to help understand the project documentation, obtain suggestions for improving the search algorithm, and revise parts of the code.
 
 For Task B, Li Binghe used AI to help accomplish searching.
+
 

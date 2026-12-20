@@ -16,8 +16,8 @@ def parse_args(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--search", dest="search", action="store_true", help="启用搜索（默认）")
     mode.add_argument("--no-search", "--nosearch", dest="search", action="store_false")
-    mode.add_argument("--checkpoint", type=Path, help="Task B DQN 自定义权重，自带搜索配置")
-    parser.set_defaults(search=True)
+    parser.add_argument("--checkpoint", type=Path, help="Task B DQN 权重，可用搜索开关覆盖推理配置")
+    parser.set_defaults(search=None)
     args = parser.parse_args(argv)
     if not 0 <= args.seed < 2**32:
         parser.error("seed must be in [0, 2**32)")
@@ -25,18 +25,18 @@ def parse_args(argv=None):
         parser.error("PPO 仅支持 Task B")
     if args.checkpoint is not None and (args.task != "B" or args.algo != "dqn"):
         parser.error("--checkpoint 仅适用于 Task B DQN")
+    if args.search is None and args.checkpoint is None:
+        args.search = True
     return args
 
 
 def play_dqn(args):
-    """复用 DQN 的评估流程，搜索宽度和输入格式由权重决定。"""
+    """运行和批量评估使用相同的模型与搜索设置。"""
     import torch
-    from src.dqn_agent import BASE_MODEL, SEARCH_MODEL, DQNAgent
-    from src.evaluate_dqn import playgame
+    from src.evaluate_dqn import load_player, playgame
 
     torch.set_num_threads(1)
-    path = args.checkpoint or (SEARCH_MODEL if args.search else BASE_MODEL)
-    player = DQNAgent.load(path)
+    player, _ = load_player(args.checkpoint, args.search)
     viewer = None
     if args.render:
         from src.dqn_playback import Playback
